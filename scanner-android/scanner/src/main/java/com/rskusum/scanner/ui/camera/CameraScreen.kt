@@ -29,6 +29,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -119,7 +120,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -428,7 +428,8 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
         )
     }
     SideEffect {
-        analyzer.autoCapture = vm.autoCapture && !vm.captureHold
+        // AI Text works like a lens: the user aims and taps the shutter (no auto capture).
+        analyzer.autoCapture = vm.autoCapture && !vm.captureHold && !vm.mode.extractText
         analyzer.busy = vm.processingCaptures > 0
         analyzer.lastCaptureMs = vm.lastReadyMs
         analyzer.qrMode = qrMode
@@ -515,6 +516,8 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     }
                     .pointerModeSwipe(vm)
             ) {
+                // AI Text: text seen steadily in the frame (drives the sweep and the hint).
+                val textSeen = rememberSteady(vm.mode.extractText && !qrMode && state.textBoxes.size >= 3)
                 LaunchedEffect(zoom) {
                     val cam = holder.camera ?: return@LaunchedEffect
                     val max = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: maxZoom
@@ -530,8 +533,8 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                         guide != null -> GuideFrameOverlay(guide, state.aligned)
                         else -> QuadOverlay(state.quad, state.phase)
                     }
-                    // AI Text: live highlight of the text lines found on the page.
-                    if (vm.mode.extractText && !qrMode) TextBoxesOverlay(state.textBoxes)
+                    // AI Text: a calm sweep inside the frame once text is seen (no jumping line boxes).
+                    if (vm.mode.extractText && !qrMode) TextSweepOverlay(textSeen, guide)
                     // Book guide: dashed divider across the whole preview, sideways
                     // page numbers 1 / 2 and a swap button. Same in frame and Free mode.
                     if (book) {
@@ -560,8 +563,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     !vm.captureAllowed -> stringResource(words.done)
                     state.phase == CapturePhase.CAPTURING -> stringResource(R.string.rs_scanner_capturing)
                     state.guidance != null -> stringResource(state.guidance!!)
-                    vm.mode.extractText && state.textBoxes.size >= 3 && state.phase != CapturePhase.NEXT_PAGE ->
-                        pluralStringResource(R.plurals.rs_scanner_text_lines_found, state.textBoxes.size, state.textBoxes.size)
+                    vm.mode.extractText -> stringResource(if (textSeen) R.string.rs_scanner_text_found_tap else R.string.rs_scanner_text_place)
                     else -> when (state.phase) {
                         CapturePhase.SEARCHING -> when {
                             vm.autoCapture && state.progress > 0f -> stringResource(R.string.rs_scanner_hold_still_capture)
@@ -634,10 +636,10 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                             )
                         },
                         autoCapture = vm.autoCapture,
-                        onToggleAuto = {
+                        onToggleAuto = if (vm.mode.extractText) null else ({
                             vm.autoCapture = !vm.autoCapture
                             toast = context.getString(if (vm.autoCapture) R.string.rs_scanner_auto_capture_on else R.string.rs_scanner_auto_capture_off)
-                        },
+                        }),
                         hd = vm.hdMode,
                         onToggleHd = {
                             if (vm.toggleHd()) {
@@ -683,9 +685,9 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
         ModeCarousel(vm.options.modes, vm.mode, onSelect = { vm.selectMode(it) })
 
         BottomControls(
-            progress = if (vm.autoCapture && !qrMode) state.progress else 0f,
+            progress = if (vm.autoCapture && !qrMode && !vm.mode.extractText) state.progress else 0f,
             capturing = capturing,
-            autoCapture = vm.autoCapture,
+            autoCapture = vm.autoCapture && !vm.mode.extractText,
             flash = flash,
             thumbnail = vm.pages.lastOrNull(),
             preview = if (vm.processingCaptures > 0 || vm.shutterShots > 0) vm.pendingPreview else null,
@@ -916,30 +918,52 @@ private fun ZoomChips(zoom: Float, onZoom: (Float) -> Unit, modifier: Modifier =
     }
 }
 
-/** AI Text mode: translucent teal bars over the text lines found in the live preview. */
+/**
+ * [value] that only changes after it has held for a moment: the live text detector flickers from
+ * frame to frame, the hint and the sweep must not.
+ */
 @Composable
-private fun TextBoxesOverlay(boxes: List<com.rskusum.scanner.vision.NRect>) {
+private fun rememberSteady(value: Boolean, onDelayMs: Long = 250, offDelayMs: Long = 900): Boolean {
+    var steady by remember { mutableStateOf(false) }
+    LaunchedEffect(value) {
+        kotlinx.coroutines.delay(if (value) onDelayMs else offDelayMs)
+        steady = value
+    }
+    return steady
+}
+
+/**
+ * AI Text mode: once text is in view, a soft teal light sweeps down the frame (like a lens reading
+ * the page). It stays put however the phone moves - nothing jumps around.
+ */
+@Composable
+private fun TextSweepOverlay(active: Boolean, guide: com.rskusum.scanner.vision.Quad?) {
+    val alpha by animateFloatAsState(if (active) 1f else 0f, tween(350), label = "sweepAlpha")
+    if (alpha <= 0.01f) return
+    val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "sweep")
+    val y by sweep.animateFloat(
+        0f, 1f,
+        androidx.compose.animation.core.infiniteRepeatable(tween(1800, easing = androidx.compose.animation.core.LinearEasing)),
+        label = "sweepY",
+    )
     Canvas(Modifier.fillMaxSize()) {
-        val r = 3.dp.toPx()
-        boxes.forEach { b ->
-            val l = b.l * size.width
-            val t = b.t * size.height
-            val w = (b.r - b.l) * size.width
-            val h = (b.b - b.t) * size.height
-            drawRoundRect(
-                ScanColors.AccentBright.copy(alpha = 0.28f),
-                topLeft = Offset(l, t),
-                size = androidx.compose.ui.geometry.Size(w, h),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(r),
-            )
-            drawRoundRect(
-                ScanColors.AccentBright.copy(alpha = 0.8f),
-                topLeft = Offset(l, t),
-                size = androidx.compose.ui.geometry.Size(w, h),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(r),
-                style = Stroke(1.dp.toPx()),
-            )
-        }
+        val xs = guide?.points?.map { it.x } ?: listOf(0.06f, 0.94f)
+        val ys = guide?.points?.map { it.y } ?: listOf(0.08f, 0.92f)
+        val l = xs.min() * size.width
+        val r = xs.max() * size.width
+        val t = ys.min() * size.height
+        val b = ys.max() * size.height
+        val cy = t + (b - t) * y
+        val band = 70.dp.toPx()
+        drawRect(
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(Color.Transparent, ScanColors.AccentBright.copy(alpha = 0.22f * alpha)),
+                startY = cy - band, endY = cy,
+            ),
+            topLeft = Offset(l, (cy - band).coerceAtLeast(t)),
+            size = androidx.compose.ui.geometry.Size(r - l, (cy - (cy - band).coerceAtLeast(t)).coerceAtLeast(0f)),
+        )
+        drawLine(ScanColors.AccentBright.copy(alpha = 0.9f * alpha), Offset(l, cy), Offset(r, cy), strokeWidth = 2.5.dp.toPx())
     }
 }
 
@@ -1245,7 +1269,8 @@ private fun ToolRail(
     flash: Flash,
     onFlash: () -> Unit,
     autoCapture: Boolean,
-    onToggleAuto: () -> Unit,
+    /** null = no auto-capture button (AI Text is always captured by hand). */
+    onToggleAuto: (() -> Unit)?,
     hd: Boolean,
     onToggleHd: () -> Unit,
     smartFilter: Boolean,
@@ -1272,8 +1297,10 @@ private fun ToolRail(
                 stringResource(R.string.rs_scanner_flash), tint = Color.White, modifier = Modifier.size(22.dp),
             )
         }
-        RailButton(selected = autoCapture, label = stringResource(R.string.rs_scanner_auto), onClick = onToggleAuto) {
-            Text(stringResource(R.string.rs_scanner_auto_short), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+        if (onToggleAuto != null) {
+            RailButton(selected = autoCapture, label = stringResource(R.string.rs_scanner_auto), onClick = onToggleAuto) {
+                Text(stringResource(R.string.rs_scanner_auto_short), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+            }
         }
         // HD: a check box, ticked when on (normal quality has no label of its own).
         RailButton(selected = hd, label = null, onClick = onToggleHd) {

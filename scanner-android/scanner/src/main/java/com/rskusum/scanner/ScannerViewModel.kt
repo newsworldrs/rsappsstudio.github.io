@@ -582,7 +582,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             val fp = DocumentDetector.fingerprint(gray, quad)
             val blank = DocumentDetector.isBlank(fp)
             // In frame mode a real document shows at least two of its edges near the frame.
-            val noDocument = if (imported) false else if (frame != null) sidesFound == 0 || (sidesFound <= 1 && blank) else sidesFound == 0 && blank
+            val noDocument = if (imported || mode.extractText) false else if (frame != null) sidesFound == 0 || (sidesFound <= 1 && blank) else sidesFound == 0 && blank
             if (noDocument) throw Rejected(str(R.string.rs_scanner_no_document))
             // Duplicate check against every page already scanned in this session.
             // Same page as one already in this session? Layout + feature matching: works whatever the
@@ -1089,6 +1089,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 val result = com.rskusum.scanner.ocr.RsOcr.recognize(getApplication(), Uri.fromFile(file), langs)
                 page.ocrText = result.text
                 page.ocrConfidence = result.confidence
+                page.ocrLines = result.lines
                 page.insights = withContext(Dispatchers.Default) { com.rskusum.scanner.ocr.TextInsights.analyze(result.text) }
             } catch (t: Throwable) {
                 Log.e(TAG, "OCR failed", t)

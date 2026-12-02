@@ -36,7 +36,19 @@ enum class OcrModel(internal val repo: String) {
  * @param text the page text, line breaks kept.
  * @param confidence Tesseract's mean word confidence, 0-100.
  */
-data class OcrResult(val text: String, val confidence: Int, val languages: String)
+data class OcrResult(
+    val text: String,
+    val confidence: Int,
+    val languages: String,
+    /** Each recognised line with its place on the image (for highlighting and tap-to-select). */
+    val lines: List<OcrLine> = emptyList(),
+)
+
+/**
+ * One line of recognised text. [l], [t], [r], [b] are fractions (0-1) of the image width / height,
+ * so they fit the image at any display size.
+ */
+data class OcrLine(val text: String, val l: Float, val t: Float, val r: Float, val b: Float, val confidence: Int)
 
 /**
  * On-device text recognition with Tesseract (LSTM engine). No ML Kit, no Play services, no cloud.
@@ -131,7 +143,7 @@ object RsOcr {
                     api.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
                     api.setImage(input)
                     val text = api.getUTF8Text().orEmpty()
-                    OcrResult(cleanUp(text), api.meanConfidence(), languages)
+                    OcrResult(cleanUp(text), api.meanConfidence(), languages, readLines(api, input.width, input.height))
                 } finally {
                     api.recycle()
                     if (input !== bitmap) input.recycle()
@@ -141,6 +153,32 @@ object RsOcr {
     }
 
     // --- internals ------------------------------------------------------------------------------
+
+    /** The recognised lines and their boxes (after [TessBaseAPI.getUTF8Text] has run). */
+    private fun readLines(api: TessBaseAPI, w: Int, h: Int): List<OcrLine> {
+        val it = runCatching { api.resultIterator }.getOrNull() ?: return emptyList()
+        val level = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE
+        val out = ArrayList<OcrLine>()
+        try {
+            it.begin()
+            do {
+                val txt = it.getUTF8Text(level)?.trim().orEmpty()
+                if (txt.isEmpty()) continue
+                val r = it.getBoundingRect(level)
+                if (r.width() <= 0 || r.height() <= 0) continue
+                out += OcrLine(
+                    txt,
+                    r.left.toFloat() / w, r.top.toFloat() / h, r.right.toFloat() / w, r.bottom.toFloat() / h,
+                    it.confidence(level).roundToInt(),
+                )
+            } while (it.next(level))
+        } catch (t: Throwable) {
+            Log.w(TAG, "line boxes unavailable", t)
+        } finally {
+            runCatching { it.delete() }
+        }
+        return out
+    }
 
     private fun langs(languages: String) = languages.split('+').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("eng") }
 

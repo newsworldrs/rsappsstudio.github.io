@@ -65,6 +65,8 @@ class Page(
     var ocrText by mutableStateOf<String?>(null)
     /** Tesseract's mean confidence 0-100 for [ocrText]. */
     var ocrConfidence by mutableIntStateOf(0)
+    /** The recognised lines with their boxes on the page image (AI Text highlighting). */
+    var ocrLines by mutableStateOf<List<com.rskusum.scanner.ocr.OcrLine>>(emptyList())
     /** What the text looks like: document type and key details (links, phones, dates, ...). */
     var insights by mutableStateOf<com.rskusum.scanner.ocr.DocInsights?>(null)
     var ocrBusy by mutableStateOf(false)

@@ -307,4 +307,18 @@
         <item quantity="one">Saved %1$d image to %2$s</item>
         <item quantity="other">Saved %1$d images to %2$s</item>
     </plurals>
+    <!-- AI Text, lens style -->
+    <string name="rs_scanner_text_found_tap">Text found · tap the shutter</string>
+    <string name="rs_scanner_on_device">On this phone</string>
+    <string name="rs_scanner_copy_all">Copy all</string>
+    <string name="rs_scanner_select_all">Select all</string>
+    <string name="rs_scanner_tap_lines">Tap lines on the photo to pick them</string>
+    <string name="rs_scanner_page_n">Page %1$d</string>
+    <string name="rs_scanner_show_more">Show more</string>
+    <string name="rs_scanner_show_less">Show less</string>
+    <string name="rs_scanner_photo_deleted_note">The photo is only used to read the text and is deleted when you finish.</string>
+    <plurals name="rs_scanner_lines_selected">
+        <item quantity="one">%d line selected</item>
+        <item quantity="other">%d lines selected</item>
+    </plurals>
 </resources>
