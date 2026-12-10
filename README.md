@@ -87,12 +87,12 @@ This is a complete **Android document scanner library**, which you can use free 
 - 📚 **Scan modes:** Document, Book (the two pages are split at the spine), Book cover, Whiteboard, ID card (front and back on one page) and Business card.
 - 🔄 **Upright pages:** an on-device text-orientation model turns sideways or upside-down pages the right way up.
 - ✨ **Editing:** filters (Auto colour, No shadow, B&W…), an **eraser** that can remove marks and keep the text, crop and rotate.
-- 🔤 **AI Text:** live text highlighting in the camera, **on-device OCR** with Tesseract (100+ languages), plus the document type and key details (links, phone numbers, dates, amounts, PAN, GSTIN).
+- 🔤 **AI Text:** **on-device AI text extraction** - Google ML Kit Text Recognition v2 reads the whole photo in English and Hindi (Devanagari) together, with a contrast pass for faint print and Tesseract for 100+ more languages; only the text is shown and kept (the photo is not stored), with the document type and key details (links, phone numbers, dates, amounts, PAN, GSTIN). Add `<meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr,ocr_devanagari" />` to your app's manifest.
 - 🛡️ **Duplicate-page protection**, and **compressed PDF** output from a built-in writer, with no PDF library needed.
 
 ```kotlin
 // settings.gradle.kts → repositories { maven("https://jitpack.io") }
-implementation("com.github.newsworldrs:rsappsstudio.github.io:1.6.0")
+implementation("com.github.newsworldrs:rsappsstudio.github.io:2.0.1")
 
 val scanner = rememberLauncherForActivityResult(ScanDocument()) { result ->
     result?.pdfUri   // finished PDF

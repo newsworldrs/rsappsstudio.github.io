@@ -5,6 +5,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Use them from JitPac
 `implementation("com.github.newsworldrs:rsappsstudio.github.io:<version>")`.
 
 ## [Unreleased]
+
+## [2.0.1] - 2026-12-10
+Everything since 1.7.0. Highlights: **on-device AI text extraction** for AI Text (ML Kit English + Hindi, contrast pass, Tesseract fallback, column-aware reading order, text only - photos never stored), the **Magic color** filter, and much better **book mode** (both pages found and cut at the spine, curved pages flattened only when it measurably helps, flat pages never bent). Major version because the AI Text API changed: `ScannerViewModel.aiRequests` now carries capture ids, AI Text keeps `TextCapture`s instead of pages, and an AI Text scan returns a `ScanResult` with the text and no files. Apps using AI Text should add the ML Kit model meta-data (see README).
+
 ### Added
 - **AI Text reads Hindi without any setting.** Both ML Kit models (Latin and Devanagari) now always run and the stronger reading of each line wins - before, the Devanagari model ran only when Hindi was in `ScannerOptions.ocrLanguages` (default "eng"), so a Hindi page gave no text. The scanner asks Google Play services to download the text models as soon as it opens in a mode with AI Text (`TextEngine.prepare`); until the Devanagari model is on the phone, Tesseract reads Hindi, and without Google Play services Tesseract reads English + Hindi.
 - **AI Text reads with on-device AI and gives only the text.** Each AI Text photo now goes straight to a new text engine (`TextEngine`) and is never stored: no cropping, no flattening (which cut off text outside the frame and warped lines), the photo is released as soon as it has been read. The engine runs **Google ML Kit Text Recognition v2** (an on-device model made for camera photos, from Google Play services) on the whole photo - the Latin model and, when Hindi / Marathi / Nepali are among the languages, the Devanagari model too, merged line by line (mixed Hindi-English pages are read completely); retries other rotations when the phone's guess finds little (text held sideways); adds what a second pass on a contrast-boosted copy (CLAHE) finds that the first missed (faint print, shadows, coloured paper); adds lines from Tesseract for languages ML Kit can't read (Tamil, Bengali, Gujarati, ...); and falls back to Tesseract entirely without Google Play services. Reading order follows columns (recursive XY-cut over text blocks), so two-column pages and side notes no longer mix. The AI Text screen shows only text: a card per photo with the reading steps while it works, then the document type, stats, key details and the editable text, with Lines / Paragraphs layout (paragraphs re-join hyphenated words), per-photo Copy and Delete, Copy all, Share, Scan more, Done. Apps: add `<meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr,ocr_devanagari" />` to the manifest so the models download at install. `TextAssembler` (merging, reading order, paragraphs) is unit-tested.
@@ -187,6 +191,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Use them from JitPac
 - Compressed PDF output with PDFBox, and JPEG pages.
 - Apache 2.0 licence and a full third-party licence audit.
 
+[2.0.1]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/2.0.1
 [1.7.0]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/1.7.0
 [1.6.0]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/1.6.0
 [1.5.0]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/1.5.0
