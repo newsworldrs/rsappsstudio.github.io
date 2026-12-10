@@ -1124,6 +1124,14 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 .filter { it.isNotBlank() }.joinToString("\n\n")
         }
 
+    init {
+        // AI Text: have Google Play services fetch the text models before the first capture.
+        viewModelScope.launch {
+            androidx.compose.runtime.snapshotFlow { options.modes.any { it.extractText } }.first { it }
+            com.rskusum.scanner.ocr.TextEngine.prepare(getApplication())
+        }
+    }
+
     /** True while the OCR language model is being downloaded (first use only). */
     var ocrDownloading by mutableStateOf(false)
         private set

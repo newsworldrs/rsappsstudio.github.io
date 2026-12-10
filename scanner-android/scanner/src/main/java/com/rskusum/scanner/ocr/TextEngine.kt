@@ -37,8 +37,8 @@ data class TextResult(val text: String, val lines: List<OcrLine>, val confidence
  * On-device text extraction for camera photos (AI Text / Extract text). Nothing is uploaded.
  *
  * 1. **Google ML Kit Text Recognition v2** (on-device AI model, made for camera photos) reads the
- *    whole photo - Latin script and, when Hindi / Marathi / Nepali are chosen, Devanagari; both
- *    models run and their lines are merged, so mixed Hindi-English pages are read completely.
+ *    whole photo with BOTH its Latin and Devanagari models, always (no language setting needed);
+ *    their lines are merged, so Hindi, English and mixed pages are read completely.
  * 2. Text held sideways is read at the right angle (other rotations are tried when little is found).
  * 3. A second pass on a contrast-boosted copy (CLAHE) adds lines the first pass missed - faint
  *    print, text in shadow, coloured backgrounds.
@@ -67,6 +67,21 @@ object TextEngine {
     )
 
     /**
+     * Asks Google Play services to download the text models now (Latin + Devanagari, one time,
+     * a few MB) so the first AI Text capture doesn't wait. Safe to call often.
+     */
+    fun prepare(context: Context) {
+        runCatching {
+            val client = com.google.android.gms.common.moduleinstall.ModuleInstall.getClient(context.applicationContext)
+            val request = com.google.android.gms.common.moduleinstall.ModuleInstallRequest.newBuilder()
+                .addApi(latin).addApi(devanagari).build()
+            client.installModules(request)
+                .addOnSuccessListener { Log.i(TAG, "text models ready (already installed: ${it.areModulesAlreadyInstalled()})") }
+                .addOnFailureListener { Log.w(TAG, "text model download not started", it) }
+        }.onFailure { Log.w(TAG, "module install unavailable", it) }
+    }
+
+    /**
      * Reads the text in [photo] (not recycled here). [rotation] is the clockwise turn that makes
      * the photo upright, as far as the phone knows (0, 90, 180, 270). [languages] like "eng+hin".
      */
@@ -81,12 +96,11 @@ object TextEngine {
         val src = fit(photo)
         try {
             val langs = languages.split('+').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("eng") }
-            val wantDeva = langs.any { it in DEVANAGARI_LANGS }
             val otherLangs = langs.filter { it !in MLKIT_LANGS }
 
-            val ml: Pair<Int, List<OcrLine>>? = try {
+            val ml: Pair<Int, MlRead>? = try {
                 onStage(TextStage.READING)
-                readMlBest(src, norm(rotation), wantDeva)
+                readMlBest(src, norm(rotation))
             } catch (e: Exception) {
                 Log.w(TAG, "ML Kit unavailable, using Tesseract", e)
                 if (e is MlKitException && e.errorCode == MlKitException.UNAVAILABLE) Log.i(TAG, "ML Kit text model not downloaded yet")
@@ -96,16 +110,19 @@ object TextEngine {
             if (ml != null) {
                 val (rot, first) = ml
                 onStage(TextStage.CHECKING)
-                var lines = first
+                var lines = first.lines
                 // Contrast-boosted second pass: faint text, shadows, coloured backgrounds.
                 runCatching {
                     val boosted = boost(src)
-                    try { lines = TextAssembler.union(lines, readMl(boosted, rot, wantDeva), minConfidence = 55) } finally { boosted.recycle() }
+                    try { lines = TextAssembler.union(lines, readMl(boosted, rot).lines, minConfidence = 55) } finally { boosted.recycle() }
                 }.onFailure { Log.w(TAG, "boosted pass failed", it) }
                 var engine = "mlkit"
-                if (otherLangs.isNotEmpty()) {
+                // Hindi model not on the phone yet (Google Play services is still downloading it):
+                // Tesseract reads the Devanagari meanwhile.
+                val tessLangs = (otherLangs + (if (first.devanagariMissing) listOf("hin") else emptyList())).distinct()
+                if (tessLangs.isNotEmpty()) {
                     runCatching {
-                        val extra = tesseract(context, src, rot, (otherLangs + "eng").distinct().joinToString("+"))
+                        val extra = tesseract(context, src, rot, (tessLangs + "eng").distinct().joinToString("+"))
                         val before = lines.size
                         lines = TextAssembler.union(lines, extra, minConfidence = 60)
                         if (lines.size > before) engine = "mlkit+tesseract"
@@ -114,7 +131,7 @@ object TextEngine {
                 finish(lines, engine, onStage)
             } else {
                 // No ML Kit (no Google Play services / model not on the phone yet): Tesseract only.
-                val all = (langs + "eng").distinct().joinToString("+")
+                val all = (langs + "eng" + "hin").distinct().joinToString("+")
                 onStage(TextStage.CHECKING)
                 finish(tesseract(context, src, norm(rotation), all), "tesseract", onStage)
             }
@@ -133,30 +150,42 @@ object TextEngine {
 
     // --- ML Kit ---------------------------------------------------------------------------------
 
+    /** One ML Kit reading; [devanagariMissing] = the Hindi model isn't on the phone yet. */
+    private class MlRead(val lines: List<OcrLine>, val devanagariMissing: Boolean)
+
     /** The best rotation: the phone's guess first; the others only when it found little. */
-    private suspend fun readMlBest(src: Bitmap, hint: Int, wantDeva: Boolean): Pair<Int, List<OcrLine>> {
+    private suspend fun readMlBest(src: Bitmap, hint: Int): Pair<Int, MlRead> {
         var bestRot = hint
-        var best = readMl(src, hint, wantDeva)
-        var bestScore = TextAssembler.score(best)
-        val weak = best.sumOf { it.text.count(Char::isLetterOrDigit) } < 40 || best.map { it.confidence }.average().let { it.isNaN() || it < 60 }
+        var best = readMl(src, hint)
+        var bestScore = TextAssembler.score(best.lines)
+        val chars = best.lines.sumOf { it.text.count(Char::isLetterOrDigit) }
+        val weak = chars < 40 || best.lines.map { it.confidence }.average().let { it.isNaN() || it < 60 }
         if (weak) {
             for (r in listOf(0, 90, 270, 180).filter { it != hint }) {
-                val cand = readMl(src, r, wantDeva)
-                val s = TextAssembler.score(cand)
+                val cand = readMl(src, r)
+                val s = TextAssembler.score(cand.lines)
                 if (s > bestScore * 1.2f) { best = cand; bestScore = s; bestRot = r }
             }
         }
         return bestRot to best
     }
 
-    /** Latin model, plus the Devanagari one when wanted; lines merged (the stronger reading leads). */
-    private suspend fun readMl(bmp: Bitmap, rotation: Int, wantDeva: Boolean): List<OcrLine> {
+    /**
+     * Both models, always: Latin (English and other Latin-script languages) and Devanagari (Hindi,
+     * Marathi, Nepali, Sanskrit - it also reads Latin), so a Hindi or mixed page needs no setting.
+     * For each line the stronger reading wins. Throws only when neither model can run.
+     */
+    private suspend fun readMl(bmp: Bitmap, rotation: Int): MlRead {
         val image = InputImage.fromBitmap(bmp, rotation)
         val (w, h) = if (rotation % 180 == 0) bmp.width to bmp.height else bmp.height to bmp.width
-        val a = lines(latin.process(image).await(), w, h, blockBase = 0)
-        if (!wantDeva) return a
-        val d = lines(devanagari.process(image).await(), w, h, blockBase = 10_000)
-        return if (TextAssembler.score(d) >= TextAssembler.score(a)) TextAssembler.union(d, a) else TextAssembler.union(a, d)
+        val a = runCatching { lines(latin.process(image).await(), w, h, blockBase = 0) }
+        val d = runCatching { lines(devanagari.process(image).await(), w, h, blockBase = 10_000) }
+        if (a.isFailure && d.isFailure) throw a.exceptionOrNull() ?: IllegalStateException("ML Kit unavailable")
+        d.exceptionOrNull()?.let { Log.w(TAG, "Devanagari model unavailable", it) }
+        val la = a.getOrDefault(emptyList())
+        val ld = d.getOrDefault(emptyList())
+        val merged = if (TextAssembler.score(ld) >= TextAssembler.score(la)) TextAssembler.union(ld, la) else TextAssembler.union(la, ld)
+        return MlRead(merged, devanagariMissing = d.isFailure)
     }
 
     private fun lines(text: Text, w: Int, h: Int, blockBase: Int): List<OcrLine> = text.textBlocks.flatMapIndexed { bi, block ->
