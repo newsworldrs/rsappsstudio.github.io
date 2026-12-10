@@ -7,7 +7,7 @@ plugins {
 }
 
 /** Library version; CI / JitPack can override it with -PscannerVersion=... */
-val scannerVersion: String = (findProperty("scannerVersion") as String?) ?: "2.0.1"
+val scannerVersion: String = (findProperty("scannerVersion") as String?) ?: "2.0.2"
 
 android {
     namespace = "com.rskusum.scanner"

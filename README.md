@@ -92,7 +92,7 @@ This is a complete **Android document scanner library**, which you can use free 
 
 ```kotlin
 // settings.gradle.kts → repositories { maven("https://jitpack.io") }
-implementation("com.github.newsworldrs:rsappsstudio.github.io:2.0.1")
+implementation("com.github.newsworldrs:rsappsstudio.github.io:2.0.2")
 
 val scanner = rememberLauncherForActivityResult(ScanDocument()) { result ->
     result?.pdfUri   // finished PDF

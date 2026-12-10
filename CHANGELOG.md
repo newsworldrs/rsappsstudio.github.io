@@ -6,7 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Use them from JitPac
 
 ## [Unreleased]
 
-## [2.0.1] - 2026-12-10
+## [2.0.2] - 2026-12-10
 Everything since 1.7.0. Highlights: **on-device AI text extraction** for AI Text (ML Kit English + Hindi, contrast pass, Tesseract fallback, column-aware reading order, text only - photos never stored), the **Magic color** filter, and much better **book mode** (both pages found and cut at the spine, curved pages flattened only when it measurably helps, flat pages never bent). Major version because the AI Text API changed: `ScannerViewModel.aiRequests` now carries capture ids, AI Text keeps `TextCapture`s instead of pages, and an AI Text scan returns a `ScanResult` with the text and no files. Apps using AI Text should add the ML Kit model meta-data (see README).
 
 ### Added
@@ -191,7 +191,7 @@ Everything since 1.7.0. Highlights: **on-device AI text extraction** for AI Text
 - Compressed PDF output with PDFBox, and JPEG pages.
 - Apache 2.0 licence and a full third-party licence audit.
 
-[2.0.1]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/2.0.1
+[2.0.2]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/2.0.2
 [1.7.0]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/1.7.0
 [1.6.0]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/1.6.0
 [1.5.0]: https://github.com/newsworldrs/rsappsstudio.github.io/releases/tag/1.5.0
