@@ -77,6 +77,14 @@ dependencies {
 
     // On-device OCR (Tesseract LSTM, Apache 2.0) - published on JitPack.
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+
+    // AI Text: Google ML Kit Text Recognition v2 (on-device model for camera photos; Latin +
+    // Devanagari), delivered by Google Play services. Tesseract stays as the fallback and for
+    // the scripts ML Kit doesn't read. Same versions as XScanner, so the models are shared.
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-devanagari:16.0.1")
+
+    testImplementation("junit:junit:4.13.2")
 }
 
 publishing {

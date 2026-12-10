@@ -12,6 +12,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.RSKusumScanner">
 
+        <!-- AI Text: download ML Kit's text models (Latin + Devanagari) when the app is installed. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr,ocr_devanagari" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -48,7 +48,17 @@ data class OcrResult(
  * One line of recognised text. [l], [t], [r], [b] are fractions (0-1) of the image width / height,
  * so they fit the image at any display size.
  */
-data class OcrLine(val text: String, val l: Float, val t: Float, val r: Float, val b: Float, val confidence: Int)
+data class OcrLine(
+    val text: String,
+    val l: Float,
+    val t: Float,
+    val r: Float,
+    val b: Float,
+    /** 0-100. */
+    val confidence: Int,
+    /** Lines of one paragraph / text block share a number. */
+    val block: Int = 0,
+)
 
 /**
  * On-device text recognition with Tesseract (LSTM engine). No ML Kit, no Play services, no cloud.

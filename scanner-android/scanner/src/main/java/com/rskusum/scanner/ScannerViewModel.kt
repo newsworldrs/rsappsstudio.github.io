@@ -88,7 +88,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     val results: kotlinx.coroutines.flow.SharedFlow<ScanResult> = _results
 
     /** True when [ScannerOptions.pageLimit] pages have been scanned. */
-    val pageLimitReached: Boolean get() = options.pageLimit > 0 && pages.size >= options.pageLimit
+    val pageLimitReached: Boolean get() = options.pageLimit > 0 && pages.size + textCaptures.size >= options.pageLimit
 
     fun selectMode(m: ScanMode) {
         if (m != mode) resetIdCard()
@@ -128,7 +128,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The page limit counts photos still being processed too, so no extra photo is taken meanwhile. */
     private val limitReachedWithPending: Boolean
-        get() = options.pageLimit > 0 && pages.size + processingCaptures + shutterShots >= options.pageLimit
+        get() = options.pageLimit > 0 && pages.size + textCaptures.size + processingCaptures + shutterShots >= options.pageLimit
 
     /** Fingerprints of all pages in this session, for live duplicate prevention in the camera. */
     val sessionFingerprints: List<FloatArray>
@@ -360,6 +360,8 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             )
             return null
         }
+        // AI Text: the photo goes straight to the text engine (no page, nothing stored).
+        if (mode.extractText) return readText(photo, if (rotationSure) deviceRotation else 0)
         val hd = hdMode
         if (hd && hdPages >= HD_LIMIT) {
             photo.recycle()
@@ -416,8 +418,6 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 created.drop(room).forEach { deletePage(it) }
                 pages.addAll(kept)
                 kept.forEach { p -> launchRender(p, pickSmartFilter = smart, startedAt = started) }
-                // AI Text: read the new page and open it in the AI Text screen.
-                if (mode.extractText) kept.firstOrNull()?.let { openAiText(it) }
             } catch (r: Rejected) {
                 _messages.tryEmit(r.message ?: str(R.string.rs_scanner_capture_rejected))
             } catch (t: Throwable) {
@@ -1053,18 +1053,108 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- AI Text (on-device OCR) --------------------------------------------------------------
 
-    /** Pages to show in the AI Text screen (the flow navigates when one arrives). */
-    private val _aiRequests = kotlinx.coroutines.flow.MutableSharedFlow<Page>(extraBufferCapacity = 4)
-    val aiRequests: kotlinx.coroutines.flow.SharedFlow<Page> = _aiRequests
+    /** AI Text captures of this session: only their text (the photos are never kept). */
+    val textCaptures = androidx.compose.runtime.mutableStateListOf<com.rskusum.scanner.data.TextCapture>()
+
+    /** Show the AI Text screen (the flow navigates when a request arrives). */
+    private val _aiRequests = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val aiRequests: kotlinx.coroutines.flow.SharedFlow<String> = _aiRequests
+
+    /** Opens the AI Text screen on the latest capture (camera thumbnail in AI Text mode). */
+    fun showAiText() {
+        textCaptures.lastOrNull()?.let { _aiRequests.tryEmit(it.id) }
+    }
+
+    /**
+     * AI Text capture: reads [photo] with the on-device text engine (ML Kit + Tesseract, see
+     * [com.rskusum.scanner.ocr.TextEngine]) and opens the AI Text screen right away, which shows
+     * the reading progress and then the text. The photo is released as soon as it has been read.
+     */
+    private fun readText(photo: Bitmap, rotation: Int): kotlinx.coroutines.Job {
+        processingCaptures++
+        val capture = com.rskusum.scanner.data.TextCapture()
+        textCaptures.add(capture)
+        _aiRequests.tryEmit(capture.id)
+        return viewModelScope.launch {
+            try {
+                runEngine(capture, photo, rotation)
+            } finally {
+                photo.recycle()
+                processingCaptures--
+            }
+        }
+    }
+
+    private suspend fun runEngine(capture: com.rskusum.scanner.data.TextCapture, photo: Bitmap, rotation: Int) {
+        capture.busy = true
+        capture.error = null
+        try {
+            val result = com.rskusum.scanner.ocr.TextEngine.read(getApplication(), photo, rotation, options.ocrLanguages) { st ->
+                viewModelScope.launch(Dispatchers.Main) { capture.stage = st }
+            }
+            capture.text = result.text
+            capture.lines = result.lines
+            capture.confidence = result.confidence
+            capture.engine = result.engine
+            capture.insights = withContext(Dispatchers.Default) { com.rskusum.scanner.ocr.TextInsights.analyze(result.text) }
+        } catch (t: Throwable) {
+            Log.e(TAG, "text extraction failed", t)
+            capture.error = t.message ?: str(R.string.rs_scanner_ocr_failed)
+        } finally {
+            capture.stage = com.rskusum.scanner.ocr.TextStage.DONE
+            capture.busy = false
+        }
+    }
+
+    /** The user edited a capture's text. */
+    fun setCaptureText(capture: com.rskusum.scanner.data.TextCapture, text: String) {
+        capture.text = text
+        capture.insights = com.rskusum.scanner.ocr.TextInsights.analyze(text)
+    }
+
+    fun removeTextCapture(capture: com.rskusum.scanner.data.TextCapture) {
+        textCaptures.remove(capture)
+    }
+
+    /** All text of this session, in order (what Copy all / Share / Done give). */
+    val allText: String
+        get() {
+            val captured = textCaptures.map { it.text }
+            return (captured + pages.mapNotNull { it.ocrText }.filter { it !in captured })
+                .filter { it.isNotBlank() }.joinToString("\n\n")
+        }
 
     /** True while the OCR language model is being downloaded (first use only). */
     var ocrDownloading by mutableStateOf(false)
         private set
 
-    /** Reads [page] (if not read yet) and shows it in the AI Text screen. */
+    /**
+     * Text of a scanned page (Review screen › Text): read with the same engine from the finished
+     * page and shown in the AI Text screen; the page itself stays in the scan.
+     */
     fun openAiText(page: Page) {
-        extractText(page)
-        _aiRequests.tryEmit(page)
+        processingCaptures++
+        val capture = com.rskusum.scanner.data.TextCapture()
+        textCaptures.add(capture)
+        _aiRequests.tryEmit(capture.id)
+        viewModelScope.launch {
+            try {
+                androidx.compose.runtime.snapshotFlow { page.rendering }.first { !it }
+                val file = page.processedFile
+                val bmp = file?.let { withContext(Dispatchers.IO) { Images.decodeFile(it, 3000) } }
+                if (bmp == null) {
+                    capture.error = str(R.string.rs_scanner_page_not_ready)
+                    capture.busy = false
+                } else {
+                    try { runEngine(capture, bmp, 0) } finally { bmp.recycle() }
+                    page.ocrText = capture.text
+                    page.ocrConfidence = capture.confidence
+                    page.insights = capture.insights
+                }
+            } finally {
+                processingCaptures--
+            }
+        }
     }
 
     /**
@@ -1228,6 +1318,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun discardSession() {
+        textCaptures.clear()
         pages.toList().forEach { deletePage(it) }
         sessionDir.listFiles()?.forEach { it.delete() }
         renderDir.listFiles()?.forEach { it.delete() }
@@ -1264,6 +1355,15 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      * [ScanResult] to the calling app through [results].
      */
     private suspend fun finishForCaller(): Result<String> = runCatching {
+        if (pages.isEmpty() && textCaptures.isNotEmpty()) {
+            // AI Text: only the text goes back (no photos were kept).
+            val result = ScanResult(documentName, null, emptyList(), textCaptures.size, allText.ifEmpty { null })
+            withContext(Dispatchers.Main) {
+                discardSession()
+                _results.tryEmit(result)
+            }
+            return@runCatching str(R.string.rs_scanner_done)
+        }
         val pageFiles = pages.mapNotNull { it.processedFile }
         require(pageFiles.isNotEmpty()) { str(R.string.rs_scanner_nothing_to_save) }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -1282,7 +1382,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             emptyList()
         }
-        val text = pages.mapNotNull { it.ocrText?.takeIf(String::isNotBlank) }.joinToString("\n\n").ifEmpty { null }
+        val text = allText.ifEmpty { null }
         val result = ScanResult(documentName, pdfUri, jpegUris, pageFiles.size, text)
         withContext(Dispatchers.Main) {
             discardSession()

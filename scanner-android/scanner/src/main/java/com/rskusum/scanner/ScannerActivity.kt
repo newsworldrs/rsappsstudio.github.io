@@ -144,7 +144,9 @@ fun ScannerFlow(
     }
 
     // Process death loses the in-memory session; never land on an empty editor.
-    if ((screen == Screen.REVIEW || screen == Screen.CROP || screen == Screen.ERASE || screen == Screen.AI_TEXT) && vm.pages.isEmpty() && !vm.isRendering) {
+    if (((screen == Screen.REVIEW || screen == Screen.CROP || screen == Screen.ERASE) && vm.pages.isEmpty() && !vm.isRendering) ||
+        (screen == Screen.AI_TEXT && vm.textCaptures.isEmpty())
+    ) {
         screen = Screen.CAMERA
     }
 
@@ -154,7 +156,7 @@ fun ScannerFlow(
     }
     // AI Text: a page to read was captured (or picked in review) - show it.
     LaunchedEffect(vm) {
-        vm.aiRequests.collect { page -> aiPageId = page.id; screen = Screen.AI_TEXT }
+        vm.aiRequests.collect { id -> aiPageId = id; screen = Screen.AI_TEXT }
     }
 
     // Leaving from the camera: Back once = "press again to exit"; with unsaved pages a second
@@ -238,13 +240,13 @@ fun ScannerFlow(
             )
             Screen.AI_TEXT -> com.rskusum.scanner.ui.ai.AiTextScreen(
                 vm = vm,
-                page = vm.pages.firstOrNull { it.id == aiPageId },
-                onBack = { screen = Screen.CAMERA },
+                focusId = aiPageId,
+                onBack = { screen = if (vm.pages.isNotEmpty() && vm.mode != com.rskusum.scanner.data.ScanMode.AI_TEXT) Screen.REVIEW else Screen.CAMERA },
                 onScanMore = { screen = Screen.CAMERA },
                 onDone = {
                     if (options.standalone) {
-                        reviewIndex = vm.pages.indexOfFirst { it.id == aiPageId }.coerceAtLeast(0)
-                        screen = Screen.REVIEW
+                        // Demo / full app: the text stays in this session; back to scanning.
+                        screen = if (vm.pages.isNotEmpty() && vm.mode != com.rskusum.scanner.data.ScanMode.AI_TEXT) Screen.REVIEW else Screen.CAMERA
                     } else {
                         scope.launch { vm.savePdf() } // hands the ScanResult (with text) to the caller
                     }

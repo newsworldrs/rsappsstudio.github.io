@@ -692,7 +692,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
             thumbnail = vm.pages.lastOrNull(),
             preview = if (vm.processingCaptures > 0 || vm.shutterShots > 0) vm.pendingPreview else null,
             // Count the photo being processed right away (feels instant).
-            pageCount = vm.pages.size + vm.processingCaptures + vm.shutterShots,
+            pageCount = if (vm.mode.extractText) vm.textCaptures.size else vm.pages.size + vm.processingCaptures + vm.shutterShots,
             processing = vm.processingCaptures > 0 || vm.shutterShots > 0,
             onGallery = if (vm.options.galleryImport) ({
                 vm.captureHold = true // stop auto capture before the picker opens
@@ -705,7 +705,9 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     else -> capture(manual = true)
                 }
             },
-            onThumbnail = {
+            onThumbnail = onThumbnail@{
+                // AI Text: back to the text read so far.
+                if (vm.mode.extractText) { vm.showAiText(); return@onThumbnail }
                 // The editor opens at once, also while photos are still being processed: it shows
                 // each page as soon as it is ready. Auto capture stops first; a photo whose
                 // shutter already fired is waited for (under a second) so it is not lost.

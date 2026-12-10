@@ -321,4 +321,16 @@
         <item quantity="one">%d line selected</item>
         <item quantity="other">%d lines selected</item>
     </plurals>
+    <!-- AI Text: text only -->
+    <string name="rs_scanner_text_one_page">Text from 1 photo</string>
+    <string name="rs_scanner_text_pages">Text from %1$d photos</string>
+    <string name="rs_scanner_layout_lines">Lines</string>
+    <string name="rs_scanner_layout_paragraphs">Paragraphs</string>
+    <string name="rs_scanner_step_finding">Finding the text</string>
+    <string name="rs_scanner_step_reading">Reading every line with on-device AI</string>
+    <string name="rs_scanner_step_checking">Double-checking faint and small text</string>
+    <string name="rs_scanner_photo_not_kept">Read on this phone. The photo is not kept.</string>
+    <string name="rs_scanner_no_text_tips">Hold the phone a little closer, keep the text sharp and well lit, and try again.</string>
+    <string name="rs_scanner_delete">Delete</string>
+    <string name="rs_scanner_scan_again">Scan again</string>
 </resources>
