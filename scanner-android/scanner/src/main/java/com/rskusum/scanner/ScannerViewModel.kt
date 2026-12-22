@@ -60,7 +60,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     // --- Capture settings ------------------------------------------------------------------
     var mode by mutableStateOf(ScanMode.DOCUMENT)
         private set
-    var orientation by mutableStateOf(com.rskusum.scanner.data.FrameOrientation.PORTRAIT)
+    var orientation by mutableStateOf(com.rskusum.scanner.data.FrameOrientation.FREE)
     var aiAssist by mutableStateOf(false)
     /** Book mode: false = top half is page 1 (default), true = bottom half is page 1. */
     var bookSwap by mutableStateOf(false)

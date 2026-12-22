@@ -16,8 +16,8 @@ enum class ScanMode(
     val splitBook: Boolean = false,
     /** Long side / short side of the on-screen guide frame. */
     val frameRatio: Double = A4,
-    /** Orientation the guide frame starts in for this mode. */
-    val defaultOrientation: FrameOrientation = FrameOrientation.PORTRAIT,
+    /** Orientation the guide frame starts in for this mode (Free detection unless the mode needs a frame). */
+    val defaultOrientation: FrameOrientation = FrameOrientation.FREE,
     /** AI Text: text areas are highlighted live and every capture is read with OCR. */
     val extractText: Boolean = false,
 ) {
@@ -31,7 +31,7 @@ enum class ScanMode(
      * long side (phone held across the book, spine as a horizontal line); every half becomes its
      * own A4 page.
      */
-    BOOK(com.rskusum.scanner.R.string.rs_scanner_mode_book, ScanFilter.AUTO, forcedAspect = A4, splitBook = true, frameRatio = A4, defaultOrientation = FrameOrientation.PORTRAIT),
+    BOOK(com.rskusum.scanner.R.string.rs_scanner_mode_book, ScanFilter.AUTO, forcedAspect = A4, splitBook = true, frameRatio = A4, defaultOrientation = FrameOrientation.FREE),
     /** Front/back cover of a book, notebook or folder, as an A4 page in its original colours. */
     BOOK_COVER(com.rskusum.scanner.R.string.rs_scanner_mode_book_cover, ScanFilter.ORIGINAL, forcedAspect = A4),
     DOCUMENT(com.rskusum.scanner.R.string.rs_scanner_mode_document, ScanFilter.AUTO, forcedAspect = A4),
