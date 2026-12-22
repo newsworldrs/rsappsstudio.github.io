@@ -6,6 +6,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Use them from JitPac
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-22
+### Changed
+- **The camera starts in Free detection** (finds the page anywhere in view) instead of the Portrait guide frame, in every mode that used Portrait, Book mode included. Whiteboard and ID card still start in Landscape when the scanner opens in that mode. Users can still pick Portrait / Landscape / Free with the frame button.
+
 ## [2.0.2] - 2026-12-10
 Everything since 1.7.0. Highlights: **on-device AI text extraction** for AI Text (ML Kit English + Hindi, contrast pass, Tesseract fallback, column-aware reading order, text only - photos never stored), the **Magic color** filter, and much better **book mode** (both pages found and cut at the spine, curved pages flattened only when it measurably helps, flat pages never bent). Major version because the AI Text API changed: `ScannerViewModel.aiRequests` now carries capture ids, AI Text keeps `TextCapture`s instead of pages, and an AI Text scan returns a `ScanResult` with the text and no files. Apps using AI Text should add the ML Kit model meta-data (see README).
 
