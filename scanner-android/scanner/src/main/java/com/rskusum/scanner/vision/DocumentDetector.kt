@@ -553,6 +553,249 @@ object DocumentDetector {
     }
 
     /**
+     * Paper mask of [small] (8UC3 RGB): bright, nearly colourless pixels, with text closed over
+     * ([closeFrac] of the short side) and small specks removed. Paper brightness is measured on the
+     * picture itself, so a dim room works too. Coloured or dark surroundings (patterned cloth, a
+     * wooden table, a book cover) are left out - which edges alone can't tell on a busy pattern.
+     */
+    private fun colourPaperMask(small: Mat, closeFrac: Double, openFrac: Double, satRef: Double? = null, satMax: Double? = null): Mat {
+        val hsv = Mat()
+        Imgproc.cvtColor(small, hsv, Imgproc.COLOR_RGB2HSV)
+        val n = small.cols() * small.rows()
+        val px = ByteArray(n * 3)
+        hsv.get(0, 0, px)
+        val hist = IntArray(256); var cnt = 0
+        for (i in 0 until n) {
+            if ((px[i * 3 + 1].toInt() and 0xFF) < 50) { hist[px[i * 3 + 2].toInt() and 0xFF]++; cnt++ }
+        }
+        var vref = 255; var acc = 0
+        if (cnt > 0) for (v in 255 downTo 0) { acc += hist[v]; if (acc >= cnt * 0.10) { vref = v; break } }
+        val sMax = satMax ?: max(55.0, (satRef ?: 0.0) + 35.0)
+        val mask = Mat()
+        Core.inRange(hsv, Scalar(0.0, 0.0, 0.66 * vref), Scalar(180.0, sMax, 255.0), mask)
+        hsv.release()
+        val short = min(small.cols(), small.rows())
+        val k1 = max(3, (short * closeFrac).toInt() or 1); val k2 = max(3, (short * openFrac).toInt() or 1)
+        Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_CLOSE, rect(k1))
+        Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN, rect(k2))
+        return mask
+    }
+
+    /**
+     * Outline of the paper in a photo found by colour (see [colourPaperMask]): the big paper regions
+     * (both pages of an open book count together; a stray white patch doesn't) are wrapped in
+     * their convex hull, simplified to four corners. Null when no clear paper region is seen (a
+     * white page on a white table - the edge detectors handle that). A few ms at 640 px.
+     */
+    /**
+     * The paper found by [detectPaper]: its outline, and its mask for rating other outlines.
+     */
+    class PaperRegion(val quad: Quad, private val mask: ByteArray, private val w: Int, private val h: Int) {
+        /**
+         * How well [q] follows the paper's border by colour: per side, the fraction of places with
+         * paper just inside and no paper just outside (outside the photo counts as no paper). Score
+         * 0..1, driven by the weakest side. Unlike [scoreQuad] it isn't fooled by a busy pattern
+         * next to the page, and it sees a page edge beside a cover of the same brightness.
+         */
+        fun fit(q: Quad): Double {
+            val p = q.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
+            val cx = p.sumOf { it.x } / 4; val cy = p.sumOf { it.y } / 4
+            val off = max(2.0, min(w, h) * 0.015)
+            fun paper(x: Double, y: Double): Boolean? {
+                val xi = x.toInt(); val yi = y.toInt()
+                return if (xi in 0 until w && yi in 0 until h) mask[yi * w + xi].toInt() != 0 else null
+            }
+            val sides = DoubleArray(4) { i ->
+                val a = p[i]; val b = p[(i + 1) % 4]
+                val (nx, ny) = outwardNormal(a, b, cx, cy)
+                var good = 0; val n = 40
+                for (j in 0 until n) {
+                    val t = 0.08 + 0.84 * j / (n - 1)
+                    val x = a.x + (b.x - a.x) * t; val y = a.y + (b.y - a.y) * t
+                    val inside = paper(x - nx * off, y - ny * off) == true
+                    val outside = paper(x + nx * off, y + ny * off) == true
+                    if (inside && !outside) good++
+                }
+                good.toDouble() / n
+            }
+            return sides.average() * 0.4 + sides.min() * 0.6
+        }
+    }
+
+    fun detectPaper(rgb: Mat, maxDim: Int = 640): PaperRegion? {
+        val s = min(1.0, maxDim.toDouble() / max(rgb.cols(), rgb.rows()))
+        val small = Mat()
+        Imgproc.resize(rgb, small, Size(rgb.cols() * s, rgb.rows() * s), 0.0, 0.0, Imgproc.INTER_AREA)
+        val w = small.cols(); val h = small.rows()
+        // Two passes: the first finds the paper roughly, the second keeps only pixels as colourless
+        // as that paper itself (its 90th percentile saturation + 15), which drops cream motifs on a
+        // patterned cloth and so the thin bridges to a white wall or other paper-like things.
+        val rough = colourPaperMask(small, 0.02, 0.02)
+        val labels = Mat(); val stats = Mat(); val cents = Mat()
+        val nLab = Imgproc.connectedComponentsWithStats(rough, labels, stats, cents)
+        rough.release(); cents.release()
+        var satMax = 55.0
+        if (nLab >= 2) {
+            var big = 1
+            for (l in 2 until nLab) if (stats.get(l, Imgproc.CC_STAT_AREA)[0] > stats.get(big, Imgproc.CC_STAT_AREA)[0]) big = l
+            val lab = IntArray(w * h); labels.get(0, 0, lab)
+            val hsv = Mat(); Imgproc.cvtColor(small, hsv, Imgproc.COLOR_RGB2HSV)
+            val px = ByteArray(w * h * 3); hsv.get(0, 0, px); hsv.release()
+            val hist = IntArray(256); var cnt = 0
+            for (i in 0 until w * h) if (lab[i] == big) { hist[px[i * 3 + 1].toInt() and 0xFF]++; cnt++ }
+            var acc = 0
+            for (v in 0..255) { acc += hist[v]; if (acc >= cnt * 0.9) { satMax = (v + 15.0).coerceIn(25.0, 55.0); break } }
+        }
+        labels.release(); stats.release()
+        val mask = colourPaperMask(small, 0.02, 0.02, satMax = satMax)
+        small.release()
+        val maskBytes = ByteArray(w * h)
+        mask.get(0, 0, maskBytes)
+        val contours = ArrayList<MatOfPoint>()
+        val hier = Mat()
+        Imgproc.findContours(mask, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+        mask.release(); hier.release()
+        try {
+            if (contours.isEmpty()) return null
+            val areas = contours.map { Imgproc.contourArea(it) }
+            val biggest = areas.max()
+            val pts = ArrayList<Point>()
+            for ((i, c) in contours.withIndex()) if (areas[i] >= biggest * 0.3) pts += c.toArray()
+            val total = areas.filter { it >= biggest * 0.3 }.sum()
+            if (total < 0.10 * w * h) return null
+            val hullIdx = MatOfInt()
+            val all = MatOfPoint(*pts.toTypedArray())
+            Imgproc.convexHull(all, hullIdx)
+            val hull = hullIdx.toArray().map { pts[it] }
+            hullIdx.release(); all.release()
+            val hull2f = MatOfPoint2f(*hull.toTypedArray())
+            val peri = Imgproc.arcLength(hull2f, true)
+            var quad: Array<Point>? = null
+            var eps = 0.01
+            while (eps <= 0.1 && quad == null) {
+                val approx = MatOfPoint2f()
+                Imgproc.approxPolyDP(hull2f, approx, eps * peri, true)
+                val a = approx.toArray()
+                approx.release()
+                if (a.size == 4) quad = a
+                eps += 0.005
+            }
+            hull2f.release()
+            val q = quad ?: return null
+            val hullArea = polygonArea(hull.toTypedArray())
+            val area = polygonArea(q)
+            // The four corners must really describe the paper region (not a triangle-ish blob).
+            if (hullArea < 0.12 * w * h || hullArea > 0.97 * w * h || area < hullArea * 0.8 || area > hullArea * 1.15) return null
+            val o = orderPoints(q)
+            fun n(p: Point) = NPoint((p.x / w).toFloat().coerceIn(0f, 1f), (p.y / h).toFloat().coerceIn(0f, 1f))
+            return PaperRegion(Quad(n(o[0]), n(o[1]), n(o[2]), n(o[3])), maskBytes, w, h)
+        } finally {
+            contours.forEach { it.release() }
+        }
+    }
+
+    /**
+     * The better of [edgeQuad] (edge detectors, may be null) and the paper found by colour in
+     * [rgb]: the paper outline (as is, or refined on [gray] - whichever follows the paper better)
+     * wins when it follows the paper's border clearly better than [edgeQuad] does. On a plain table
+     * both agree; on a patterned cloth or next to a cover of the same brightness the edges are
+     * fooled and the colour outline is right. About 10-20 ms at capture.
+     */
+    fun preferPaper(rgb: Mat, gray: Mat, edgeQuad: Quad?): Quad? {
+        val region = detectPaper(rgb) ?: return edgeQuad
+        val raw = region.quad
+        val refined = refine(gray, raw)
+        val paperQuad = if (region.fit(refined) >= region.fit(raw)) refined else raw
+        val pf = region.fit(paperQuad)
+        val ef = edgeQuad?.let { region.fit(it) } ?: -1.0
+        debugLog?.invoke("paper fit %.2f vs edges %.2f".format(pf, ef))
+        return if (pf >= 0.45 && pf > ef + 0.15) paperQuad else edgeQuad
+    }
+
+    /**
+     * Trims a flattened book page ([rgb], 8UC3 RGB, page outline [quad] in it) to its real paper
+     * edges: along each side except the spine ([spineSide]: 0 top, 1 right, 2 bottom, 3 left) the
+     * first lasting run of paper coming in from the picture's border is found at 48 places and a
+     * straight line is fitted through them (outliers dropped). Cloth, table or cover beside the page
+     * is cut away and a slightly turned page comes out straight. A side without a clear paper edge
+     * keeps its line from [quad]. About 5 ms (800 px copy).
+     */
+    fun trimToPaper(rgb: Mat, quad: Quad, spineSide: Int): Quad {
+        val s = min(1.0, 800.0 / max(rgb.cols(), rgb.rows()))
+        val small = Mat()
+        Imgproc.resize(rgb, small, Size(rgb.cols() * s, rgb.rows() * s), 0.0, 0.0, Imgproc.INTER_AREA)
+        val w = small.cols(); val h = small.rows()
+        val mask = colourPaperMask(small, 0.006, 0.03)
+        small.release()
+        val m = ByteArray(w * h)
+        mask.get(0, 0, m)
+        mask.release()
+        fun paper(x: Int, y: Int) = m[y * w + x].toInt() != 0
+        val qp = quad.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
+        // Lines as (a, b, c) with a*x + b*y + c = 0; start from the given outline's sides.
+        fun through(p: Point, q: Point) = doubleArrayOf(p.y - q.y, q.x - p.x, p.x * q.y - q.x * p.y)
+        val lines = Array(4) { through(qp[it], qp[(it + 1) % 4]) }
+        var changed = false
+        for (side in 0 until 4) {
+            if (side == (spineSide and 3)) continue
+            val vertical = side == 1 || side == 3
+            val len = if (vertical) h else w
+            val depth = if (vertical) w else h
+            val run = max(3, (depth * 0.03).toInt()); val minOut = max(2, (depth * 0.006).toInt()); val maxIn = (depth * 0.30).toInt()
+            val xs = ArrayList<Double>(); val ys = ArrayList<Double>()
+            for (j in 0 until 48) {
+                val a = ((0.08 + 0.84 * j / 47) * (len - 1)).toInt()
+                fun at(d: Int): Boolean = when (side) {
+                    0 -> paper(a, d)
+                    2 -> paper(a, h - 1 - d)
+                    3 -> paper(d, a)
+                    else -> paper(w - 1 - d, a)
+                }
+                var outside = 0
+                var found = -1
+                var d = 0
+                while (d < maxIn) {
+                    if (!at(d)) { outside++; d++; continue }
+                    var ok = true
+                    for (k in d until min(depth, d + run)) if (!at(k)) { ok = false; break }
+                    if (ok) { if (outside >= minOut) found = d; break }
+                    d++
+                }
+                if (found < 0) continue
+                // Fit as "across = k * along + c" for this side.
+                xs += a.toDouble()
+                ys += when (side) { 0 -> found.toDouble(); 2 -> (h - 1 - found).toDouble(); 3 -> found.toDouble(); else -> (w - 1 - found).toDouble() }
+            }
+            if (xs.size < 16) continue
+            val keep = BooleanArray(xs.size) { true }
+            var k = 0.0; var c = 0.0
+            repeat(4) {
+                var sx = 0.0; var sy = 0.0; var sxx = 0.0; var sxy = 0.0; var nn = 0
+                for (i in xs.indices) if (keep[i]) { sx += xs[i]; sy += ys[i]; sxx += xs[i] * xs[i]; sxy += xs[i] * ys[i]; nn++ }
+                val den = nn * sxx - sx * sx
+                if (nn < 2 || abs(den) < 1e-9) return@repeat
+                k = (nn * sxy - sx * sy) / den; c = (sy - k * sx) / nn
+                for (i in xs.indices) keep[i] = abs(ys[i] - (k * xs[i] + c)) < max(1.5, 0.012 * depth)
+            }
+            if (keep.count { it } < max(12, xs.size / 2)) continue
+            // A page edge is near the outline's own side, never deep inside the page.
+            lines[side] = if (vertical) doubleArrayOf(1.0, -k, -c) else doubleArrayOf(k, -1.0, c)
+            changed = true
+        }
+        if (!changed) return quad
+        fun meet(l1: DoubleArray, l2: DoubleArray): NPoint? {
+            val x = l1[1] * l2[2] - l1[2] * l2[1]; val y = l1[2] * l2[0] - l1[0] * l2[2]; val z = l1[0] * l2[1] - l1[1] * l2[0]
+            if (abs(z) < 1e-9) return null
+            return NPoint((x / z / w).toFloat().coerceIn(0f, 1f), (y / z / h).toFloat().coerceIn(0f, 1f))
+        }
+        val tl = meet(lines[0], lines[3]) ?: return quad; val tr = meet(lines[0], lines[1]) ?: return quad
+        val br = meet(lines[2], lines[1]) ?: return quad; val bl = meet(lines[2], lines[3]) ?: return quad
+        val out = Quad(tl, tr, br, bl)
+        // Sanity: still most of the page, and a proper four-sided outline.
+        return if (out.area() >= quad.area() * 0.6f && out.area() <= quad.area() * 1.05f) out else quad
+    }
+
+    /**
      * Best-effort automatic outline for a captured photo, used by the crop screen's Auto button.
      * Candidates: every [priors] outline (guide frame, current crop, live detection) snapped to
      * nearby edges at two search widths, the learned-model detection ([edgeMap]) and the classic

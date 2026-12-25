@@ -40,6 +40,8 @@ class DocumentAnalyzer(
      */
     @Volatile var busy = false
     private var skipped = 0L
+    /** Paper found by colour on a recent frame (see [DocumentDetector.detectPaper]). */
+    private var paperRegion: DocumentDetector.PaperRegion? = null
     /** How long the last photo took, start to finish, to become a ready page (ms), for the status line. */
     @Volatile var lastCaptureMs = 0L
     /** Book mode: find the spine live (used in Free mode, where there is no guide line). */
@@ -118,9 +120,21 @@ class DocumentAnalyzer(
                     quad = DocumentDetector.detect(gray, prev = prev)
                     lastSource = if (quad != null) "cv" else "-"
                 }
+                // Paper by colour (every 2nd frame, reused in between, a few ms): on a patterned
+                // cloth, or next to a book cover as bright as the page, the edge detectors lock onto
+                // the pattern; the paper's own colour outline then wins.
+                if (!textMode && frameCount % 2 == 0L) {
+                    paperRegion = runCatching { DocumentDetector.detectPaper(rgb, 480) }.getOrNull()
+                }
+                var byPaper = false
+                if (!textMode) paperRegion?.let { r ->
+                    val pf = r.fit(r.quad)
+                    val ef = quad?.let { r.fit(it) } ?: -1.0
+                    if (pf >= 0.45 && pf > ef + 0.15) { quad = r.quad; byPaper = true; lastSource = "paper" }
+                }
                 // Only a real sheet of paper may start the auto-capture countdown: an outline on a
                 // table edge, shadow, screen or the view's own border is dropped (a few ms).
-                if (quad != null && !textMode && !DocumentDetector.isPlausibleDocument(gray, quad)) {
+                if (quad != null && !textMode && !byPaper && !DocumentDetector.isPlausibleDocument(gray, quad)) {
                     quad = null
                     lastSource = "rejected"
                 }

@@ -11,7 +11,8 @@ Branch `claude/scanner-enhancements`, waiting for approval (not released).
 - **No auto capture without a document:** an outline only starts the countdown when it is a plausible sheet of paper (convex, page-like corners and proportions, sides on real paper edges, not the view's own border). Table edges, shadows, screens and text blocks no longer fire the shutter.
 - **Sharper photos:** auto capture waits until the phone is really still (gyro limit 60 instead of 150 mrad/s, about 2 px of smear instead of 6), the camera JPEG is saved at quality 95 instead of the fast mode's ~85, and continuous autofocus resumes after every shot. Book pages are resampled with cubic instead of linear interpolation.
 - **Missing corner:** a corner that wasn't found (a thumb holding the page, a curled corner) is redrawn from the page's straight sides, for documents and for the open book.
-- **Book pages:** each page's crop sits 1 mm inside its edges, so no table or neighbouring page shows.
+- **Busy backgrounds (patterned cloth, a cover as bright as the page):** the paper is also found by its colour (bright, nearly colourless), and that outline wins over the edge detectors when it follows the paper's border clearly better - at capture and in the live view. Tested on a real book photo on a patterned bedsheet: before, the outline ran over the cloth and both pages kept strips of it; now the outline sits on the book and the spine cut on the gutter.
+- **Book pages:** each flattened page is trimmed to its real paper edges (straight line fits; the spine side is kept), which also straightens a slightly turned page; the crop then sits 1 mm inside, so no table or neighbouring page shows.
 - **Book upside down:** when the text of both pages reads upside down, the book was photographed top side down: both pages are turned upright and their order swapped (page 1 stays the left page).
 
 ## [2.0.3] - 2026-12-22

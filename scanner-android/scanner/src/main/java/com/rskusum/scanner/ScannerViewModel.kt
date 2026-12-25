@@ -561,17 +561,28 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                             prob?.release()
                         }
                     }
-                    when {
+                    var noEdges = false
+                    val edge = when {
                         best != null -> best
                         else -> {
                             val detected = DocumentDetector.detect(gray, 640, prev = hint) ?: DocumentDetector.detect(gray, 1000, prev = hint)
                             when {
                                 detected != null -> DocumentDetector.refine(gray, detected)
                                 hint != null -> DocumentDetector.refine(gray, hint)
-                                else -> { sidesFound = 0; Quad.FULL }
+                                else -> { noEdges = true; Quad.FULL }
                             }
                         }
                     }
+                    // The paper's own colour outline competes (10-20 ms): on a patterned cloth or
+                    // next to a cover as bright as the page the edge detectors lock onto the wrong
+                    // lines - the outline that follows the paper's border by colour wins.
+                    val small = smallRgb(photo, 800)
+                    val chosen = try {
+                        DocumentDetector.preferPaper(small, gray, if (noEdges) null else edge)
+                    } finally {
+                        small.release()
+                    }
+                    if (chosen == null || (noEdges && chosen === Quad.FULL)) { sidesFound = 0; Quad.FULL } else chosen
                 }
             }
             // Second pass on the sharper copy: the search above only had to land close, this one
@@ -766,6 +777,15 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** [photo] as an RGB Mat with its longer side at most [side]. */
+    private fun smallRgb(photo: Bitmap, side: Int): Mat {
+        val f = minOf(1f, side.toFloat() / maxOf(photo.width, photo.height))
+        val small = if (f < 1f) Bitmap.createScaledBitmap(photo, maxOf(1, (photo.width * f).toInt()), maxOf(1, (photo.height * f).toInt()), true) else photo
+        val m = Images.toRgbMat(small)
+        if (small !== photo) small.recycle()
+        return m
+    }
+
     /** [full] resized so its longer side is at most [side] (a clone, never the same Mat as [full]). */
     private fun shrinkTo(full: Mat, side: Int): Mat {
         val f = side.toDouble() / maxOf(full.cols(), full.rows())
@@ -862,22 +882,21 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // Text direction of this page as it now stands (0 upright, 180 upside down), read on a
+        val small = smallRgb(crop, 900)
+        // Text direction of this page as it now stands (0 upright, 180 upside down), read on the
         // small copy - a few tens of ms. Null when it can't be read.
         val vote = runCatching {
-            val f = minOf(1f, 900f / maxOf(crop.width, crop.height))
-            val small = Bitmap.createScaledBitmap(crop, maxOf(1, (crop.width * f).toInt()), maxOf(1, (crop.height * f).toInt()), true)
-            val m = Images.toRgbMat(small)
-            if (small !== crop) small.recycle()
-            try {
-                com.rskusum.scanner.vision.TextOrientation.uprightRotation(
-                    m, com.rskusum.scanner.vision.OrientationModel.get(getApplication()), allowQuarter = false,
-                )
-            } finally { m.release() }
+            com.rskusum.scanner.vision.TextOrientation.uprightRotation(
+                small, com.rskusum.scanner.vision.OrientationModel.get(getApplication()), allowQuarter = false,
+            )
         }.getOrNull()
-        // The crop sits 1 mm inside the page's edges, so no sliver of the table or the
-        // neighbouring page shows along any side.
-        val quad = DocumentDetector.insetByMm(orderQuad(pts), crop.width, crop.height, mm = 1.0)
+        // The page's own paper edges (cloth, table or cover beside it cut away, a slightly turned
+        // page made straight) - the spine side is kept - then the crop sits 1 mm inside them, so no
+        // sliver of the surface or the neighbouring page shows along any side.
+        val spineNow = (spine + turn / 90) and 3 // the image was turned clockwise by [turn]
+        val trimmed = runCatching { DocumentDetector.trimToPaper(small, orderQuad(pts), spineNow) }.getOrDefault(orderQuad(pts))
+        small.release()
+        val quad = DocumentDetector.insetByMm(trimmed, crop.width, crop.height, mm = 1.0)
         val file = File(sessionDir, "book_${System.currentTimeMillis()}_$index.jpg")
         Images.saveJpeg(crop, file, 95)
         crop.recycle()
