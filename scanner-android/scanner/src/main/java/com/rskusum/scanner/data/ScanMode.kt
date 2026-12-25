@@ -20,6 +20,11 @@ enum class ScanMode(
     val defaultOrientation: FrameOrientation = FrameOrientation.FREE,
     /** AI Text: text areas are highlighted live and every capture is read with OCR. */
     val extractText: Boolean = false,
+    /**
+     * The page keeps its real, measured proportions, snapped to a standard paper size (A4/A5,
+     * Letter, Legal) only when it is within a few percent of one - never stretched into A4.
+     */
+    val snapPaper: Boolean = false,
 ) {
     /** Whiteboards come out as A4 landscape pages. */
     WHITEBOARD(
@@ -27,14 +32,14 @@ enum class ScanMode(
         frameRatio = A4, defaultOrientation = FrameOrientation.LANDSCAPE,
     ),
     /**
-     * Open book = two A4 pages side by side (420 x 297 mm, ratio sqrt 2). The frame uses the phone's
-     * long side (phone held across the book, spine as a horizontal line); every half becomes its
-     * own A4 page.
+     * Open book: two pages side by side. The frame uses the phone's long side (phone held across
+     * the book, spine as a horizontal line); every half becomes its own page with the book's real
+     * proportions (snapped to A4/A5 etc. only when the book is that size).
      */
-    BOOK(com.rskusum.scanner.R.string.rs_scanner_mode_book, ScanFilter.AUTO, forcedAspect = A4, splitBook = true, frameRatio = A4, defaultOrientation = FrameOrientation.FREE),
+    BOOK(com.rskusum.scanner.R.string.rs_scanner_mode_book, ScanFilter.AUTO, splitBook = true, frameRatio = A4, defaultOrientation = FrameOrientation.FREE, snapPaper = true),
     /** Front/back cover of a book, notebook or folder, as an A4 page in its original colours. */
-    BOOK_COVER(com.rskusum.scanner.R.string.rs_scanner_mode_book_cover, ScanFilter.ORIGINAL, forcedAspect = A4),
-    DOCUMENT(com.rskusum.scanner.R.string.rs_scanner_mode_document, ScanFilter.AUTO, forcedAspect = A4),
+    BOOK_COVER(com.rskusum.scanner.R.string.rs_scanner_mode_book_cover, ScanFilter.ORIGINAL, snapPaper = true),
+    DOCUMENT(com.rskusum.scanner.R.string.rs_scanner_mode_document, ScanFilter.AUTO, snapPaper = true),
     ID_CARD(com.rskusum.scanner.R.string.rs_scanner_mode_id_card, ScanFilter.AUTO, forcedAspect = 85.60 / 53.98, frameRatio = 85.60 / 53.98, defaultOrientation = FrameOrientation.LANDSCAPE),
     BUSINESS_CARD(com.rskusum.scanner.R.string.rs_scanner_mode_business_card, ScanFilter.AUTO, forcedAspect = 85.0 / 55.0, frameRatio = 85.0 / 55.0, defaultOrientation = FrameOrientation.LANDSCAPE),
     /**

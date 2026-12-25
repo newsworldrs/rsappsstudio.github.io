@@ -118,6 +118,12 @@ class DocumentAnalyzer(
                     quad = DocumentDetector.detect(gray, prev = prev)
                     lastSource = if (quad != null) "cv" else "-"
                 }
+                // Only a real sheet of paper may start the auto-capture countdown: an outline on a
+                // table edge, shadow, screen or the view's own border is dropped (a few ms).
+                if (quad != null && !textMode && !DocumentDetector.isPlausibleDocument(gray, quad)) {
+                    quad = null
+                    lastSource = "rejected"
+                }
                 var trackQuad = quad
                 var guidance: Int? = null
                 if (guide != null && frameCount % 2 == 0L) {

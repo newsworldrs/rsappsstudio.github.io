@@ -267,6 +267,8 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Longest side photos are decoded at (HD keeps more of the sensor's detail). */
     val photoSide: Int get() = if (hdMode) HD_PHOTO_SIDE else MAX_PHOTO_SIDE
+    /** Back camera's focal length / sensor long side (set by the camera screen), for exact page proportions. */
+    @Volatile var focalRatio: Double? = null
 
     init {
         // Load (and self-check) both on-device models in the background right away, so neither
@@ -576,7 +578,11 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             // places the corners precisely - without it the crop was off by a visible margin,
             // worst on a page that fills most of the frame (where a 1600 px search misses the most).
             // (Book mode refines its spread below instead.)
-            val quad = if (!imported && sidesFound > 0 && !mode.splitBook) DocumentDetector.refine(grayHi, rawQuad, maxDim = REFINE_SIDE) else rawQuad
+            val quad = if (!imported && sidesFound > 0 && !mode.splitBook) {
+                // A corner with no edge under it (finger, curled corner) is redrawn from the other three.
+                DocumentDetector.completeMissingCorner(grayHi, DocumentDetector.refine(grayHi, rawQuad, maxDim = REFINE_SIDE))
+            } else rawQuad
+            val lens = if (imported) null else focalRatio
 
             // Duplicate / empty-surface check against the most recent page.
             val fp = DocumentDetector.fingerprint(gray, quad)
@@ -658,13 +664,16 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     _messages.tryEmit(str(R.string.rs_scanner_book_single_page))
                     return listOf(
                         Page(file, quad, mode.defaultFilter, mode.forcedAspect, frame = frame, fingerprint = fp)
-                            .also { it.signature = sig; it.uprightPending = true }
+                            .also { it.signature = sig; it.uprightPending = true; it.snapPaper = mode.snapPaper; it.focalRatio = lens }
                     )
                 }
                 // Whichever path found it, the spread's own outer edges are re-fit on the sharper
                 // copy before the cut: splitSpread works purely from these four corners, so a
                 // corner a few px off on the 1600 px search copy skewed the whole spine line.
                 spread = DocumentDetector.refine(grayHi, spread, maxDim = REFINE_SIDE)
+                // All four corners of the open book: one that wasn't found (a finger holding the
+                // page, a curled corner) is drawn from the other three - the book is a rectangle.
+                spread = DocumentDetector.completeMissingCorner(grayHi, spread)
                 // Open book: two independent A4 pages, each with its own crop outline so they can be
                 // cropped/edited separately. With the phone held across the book (spread taller than
                 // wide in the photo) each half is turned upright using the phone's orientation.
@@ -702,14 +711,29 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 // filters and eraser only ever see that one page. Book pages are always portrait.
                 val photoRgb = Images.toRgbMat(photo)
                 val pagesOut = try {
-                    listOf(first, second).mapIndexed { i, q ->
+                    val parts = listOf(first, second).mapIndexed { i, q ->
                         // The page's own edges and spine are traced while it is flattened.
                         val spineAt = if (acrossBook) (if (q === a) 2 else 0) else (if (q === a) 1 else 3)
-                        val (pageFile, pageQuad) = detachBookPage(photoRgb, grayHi, q, spineAt, turn, i)
+                        detachBookPage(photoRgb, grayHi, q, spineAt, turn, i)
+                    }
+                    // The book may lie either way round (top of the pages toward the phone's top or
+                    // its bottom). When the text of BOTH pages reads upside down, the book was
+                    // photographed top side down: both pages are turned and their order swapped, so
+                    // page 1 is still the book's left page. One page alone never decides (a picture
+                    // or a blank page can mislead the text check).
+                    val flip = parts.all { it.vote == 180 }
+                    (if (flip) parts.reversed() else parts).map { part ->
                         Page(
-                            pageFile, pageQuad, mode.defaultFilter, mode.forcedAspect,
+                            part.file, part.quad, mode.defaultFilter, null,
                             forcedOrientation = DocumentDetector.ORIENT_PORTRAIT, fingerprint = fp,
-                        ).also { it.signature = sig; it.uprightPending = !trustTurn }
+                        ).also {
+                            it.signature = sig
+                            it.snapPaper = mode.snapPaper
+                            if (flip) it.rotation = 180
+                            // Decided here already, or the phone's position is reliable: no second
+                            // check. (A 0 reading can also mean "not sure", so it never skips it.)
+                            it.uprightPending = !(flip || trustTurn)
+                        }
                     }
                 } finally {
                     photoRgb.release()
@@ -722,7 +746,12 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 Page(
                     file, quad, mode.defaultFilter, aspect, forcedOrientation = pageOrientationFor(mode, aspect, frame, imported),
                     frame = frame, fingerprint = fp, idGroup = idGroup, idSide = idSide,
-                ).also { it.signature = sig; it.uprightPending = true }
+                ).also {
+                    it.signature = sig; it.uprightPending = true
+                    // A gallery picture kept whole keeps its own proportions exactly.
+                    it.snapPaper = mode.snapPaper && !(imported && quad == Quad.FULL)
+                    it.focalRatio = lens
+                }
             )
         } catch (r: Rejected) {
             runCatching { saving.get() }
@@ -752,7 +781,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      * automatic choice, including quarter turns.
      */
     private fun pageOrientationFor(mode: ScanMode, aspect: Double?, frame: Quad?, imported: Boolean): Int = when {
-        aspect == null -> DocumentDetector.ORIENT_AUTO
+        aspect == null && !mode.snapPaper -> DocumentDetector.ORIENT_AUTO
         mode.pageOrientation != DocumentDetector.ORIENT_AUTO -> mode.pageOrientation
         frame != null && !imported -> {
             val w = (frame.tr.x - frame.tl.x) * 3f // guide frames live in a 3:4 portrait preview
@@ -816,7 +845,9 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      * it upright by [turn] degrees (clockwise). Returns the new image file and the page outline
      * in its coordinates.
      */
-    private fun detachBookPage(photoRgb: Mat, gray: Mat, q: Quad, spine: Int, turn: Int, index: Int): Pair<File, Quad> {
+    private class BookPart(val file: File, val quad: Quad, val vote: Int?)
+
+    private fun detachBookPage(photoRgb: Mat, gray: Mat, q: Quad, spine: Int, turn: Int, index: Int): BookPart {
         val flat = DocumentDetector.flattenBookPage(photoRgb, gray, q, spine)
         var crop = Images.toBitmap(flat.image)
         flat.image.release()
@@ -831,10 +862,26 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // Text direction of this page as it now stands (0 upright, 180 upside down), read on a
+        // small copy - a few tens of ms. Null when it can't be read.
+        val vote = runCatching {
+            val f = minOf(1f, 900f / maxOf(crop.width, crop.height))
+            val small = Bitmap.createScaledBitmap(crop, maxOf(1, (crop.width * f).toInt()), maxOf(1, (crop.height * f).toInt()), true)
+            val m = Images.toRgbMat(small)
+            if (small !== crop) small.recycle()
+            try {
+                com.rskusum.scanner.vision.TextOrientation.uprightRotation(
+                    m, com.rskusum.scanner.vision.OrientationModel.get(getApplication()), allowQuarter = false,
+                )
+            } finally { m.release() }
+        }.getOrNull()
+        // The crop sits 1 mm inside the page's edges, so no sliver of the table or the
+        // neighbouring page shows along any side.
+        val quad = DocumentDetector.insetByMm(orderQuad(pts), crop.width, crop.height, mm = 1.0)
         val file = File(sessionDir, "book_${System.currentTimeMillis()}_$index.jpg")
         Images.saveJpeg(crop, file, 95)
         crop.recycle()
-        return file to orderQuad(pts)
+        return BookPart(file, quad, vote)
     }
 
     private fun orderQuad(p: List<com.rskusum.scanner.vision.NPoint>): Quad {
@@ -989,7 +1036,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         val rgb = Images.toRgbMat(bmp)
         bmp.recycle()
         val outSide = maxSide ?: if (page.hd) HD_RENDER_MAX_SIDE else RENDER_MAX_SIDE
-        var flat = DocumentDetector.warp(rgb, page.quad, page.forcedAspect, maxSide = outSide, forcedOrientation = page.forcedOrientation)
+        var flat = DocumentDetector.warp(rgb, page.quad, page.forcedAspect, maxSide = outSide, forcedOrientation = page.forcedOrientation, snapPaper = page.snapPaper, focalRatio = page.focalRatio)
         rgb.release()
         if (page.uprightPending) {
             page.uprightPending = false
@@ -1023,7 +1070,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         val bmp = Images.decodeFile(page.originalFile, 900) ?: return@withContext emptyMap()
         val rgb = Images.toRgbMat(bmp)
         bmp.recycle()
-        var flat = DocumentDetector.warp(rgb, page.quad, page.forcedAspect, maxSide = 320, forcedOrientation = page.forcedOrientation)
+        var flat = DocumentDetector.warp(rgb, page.quad, page.forcedAspect, maxSide = 320, forcedOrientation = page.forcedOrientation, snapPaper = page.snapPaper, focalRatio = page.focalRatio)
         rgb.release()
         if (page.bookHalf >= 0) {
             val half = flat.cols() / 2
@@ -1263,7 +1310,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         val bmp = Images.decodeFile(page.originalFile, maxSide * 2) ?: return@withContext null
         val rgb = Images.toRgbMat(bmp)
         bmp.recycle()
-        var flat = DocumentDetector.warp(rgb, page.quad, page.forcedAspect, maxSide = maxSide, forcedOrientation = page.forcedOrientation)
+        var flat = DocumentDetector.warp(rgb, page.quad, page.forcedAspect, maxSide = maxSide, forcedOrientation = page.forcedOrientation, snapPaper = page.snapPaper, focalRatio = page.focalRatio)
         rgb.release()
         rotate(flat, page.rotation)?.let { flat.release(); flat = it }
         val enhanced = ImageEnhancer.apply(flat, page.filter, page.removeShadow)

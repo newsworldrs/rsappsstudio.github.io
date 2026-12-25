@@ -5,6 +5,14 @@ Versions follow [Semantic Versioning](https://semver.org/). Use them from JitPac
 `implementation("com.github.newsworldrs:rsappsstudio.github.io:<version>")`.
 
 ## [Unreleased]
+Branch `claude/scanner-enhancements`, waiting for approval (not released).
+### Fixed
+- **Page proportions:** Document, Book and Book cover modes no longer force every page into A4 (which stretched or squashed Letter, Legal, receipts, notebook and book pages). The page keeps its real, measured shape and is snapped to A4/A5, Letter or Legal only when within 3.5% of one. The measurement now uses the camera lens's real focal length, which makes it exact also when the phone is tilted one way only (before: up to 40% off).
+- **No auto capture without a document:** an outline only starts the countdown when it is a plausible sheet of paper (convex, page-like corners and proportions, sides on real paper edges, not the view's own border). Table edges, shadows, screens and text blocks no longer fire the shutter.
+- **Sharper photos:** auto capture waits until the phone is really still (gyro limit 60 instead of 150 mrad/s, about 2 px of smear instead of 6), the camera JPEG is saved at quality 95 instead of the fast mode's ~85, and continuous autofocus resumes after every shot. Book pages are resampled with cubic instead of linear interpolation.
+- **Missing corner:** a corner that wasn't found (a thumb holding the page, a curled corner) is redrawn from the page's straight sides, for documents and for the open book.
+- **Book pages:** each page's crop sits 1 mm inside its edges, so no table or neighbouring page shows.
+- **Book upside down:** when the text of both pages reads upside down, the book was photographed top side down: both pages are turned upright and their order swapped (page 1 stays the left page).
 
 ## [2.0.3] - 2026-12-22
 ### Changed

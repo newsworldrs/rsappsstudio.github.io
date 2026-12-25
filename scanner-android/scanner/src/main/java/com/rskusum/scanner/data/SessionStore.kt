@@ -67,6 +67,8 @@ internal class SessionStore(private val dir: File) {
         p.idGroup?.let { put("idGroup", it) }
         put("idSide", p.idSide)
         put("hd", p.hd)
+        put("snap", p.snapPaper)
+        p.focalRatio?.let { put("focal", it) }
         p.smartLabel?.let { put("smart", it) }
         p.ocrText?.let { put("ocr", it) }
         val strokes = JSONArray()
@@ -97,6 +99,8 @@ internal class SessionStore(private val dir: File) {
         page.rotation = o.optInt("rotation")
         page.uprightPending = o.optBoolean("upright")
         page.hd = o.optBoolean("hd")
+        page.snapPaper = o.optBoolean("snap")
+        page.focalRatio = if (o.has("focal")) o.getDouble("focal") else null
         page.smartLabel = o.optString("smart").ifEmpty { null }
         page.ocrText = o.optString("ocr").ifEmpty { null }
         page.processedFile = o.optString("processed").ifEmpty { null }?.let(::File)?.takeIf { it.exists() }

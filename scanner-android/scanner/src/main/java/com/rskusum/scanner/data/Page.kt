@@ -46,6 +46,13 @@ class Page(
     @Volatile var renderGen = 0
     /** HD page: higher capture / render resolution and PDF quality. */
     var hd = false
+    /** Real proportions, snapped to a standard paper size when close (see ScanMode.snapPaper). */
+    var snapPaper = false
+    /**
+     * Camera lens focal length divided by the photo's long side (camera photos only; null for
+     * gallery pictures and flattened book pages): makes the measured page proportions exact.
+     */
+    var focalRatio: Double? = null
     /** Layout + feature signature of the page at capture, for "same page again?" checks. */
     var signature: com.rskusum.scanner.vision.PageSignature? = null
     var processedFile by mutableStateOf<File?>(null)

@@ -209,7 +209,22 @@ internal fun maxGalleryPick(): Int =
 private const val MAX_QUEUED_CAPTURES = 3
 
 /** Gyroscope speed (rad/s x 1000) below which the phone counts as steady for the shutter. */
-private const val STEADY_SHAKE = 150
+/**
+ * Phone rotation speed (gyroscope, milli-radians per second, smoothed) below which a photo is
+ * taken. At 1/30 s exposure 60 mrad/s smears a 4000 px photo by about 2 px - the old 150 allowed
+ * about 6 px, which read as a blurry scan. Manual shots wait a little less strictly.
+ */
+private const val AUTO_STEADY_SHAKE = 60
+private const val MANUAL_STEADY_SHAKE = 90
+
+/** Back camera focal length / sensor long side, from the lens data (null when the phone doesn't say). */
+@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+private fun focalRatioOf(cam: androidx.camera.core.Camera): Double? = runCatching {
+    val info = androidx.camera.camera2.interop.Camera2CameraInfo.from(cam.cameraInfo)
+    val f = info.getCameraCharacteristic(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+    val size = info.getCameraCharacteristic(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+    if (f == null || size == null) null else (f / maxOf(size.width, size.height)).toDouble().takeIf { it in 0.4..1.6 }
+}.getOrNull()
 
 @Composable
 fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> Unit)? = null) {
@@ -343,6 +358,8 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     image.close()
                 }
                 mainExecutor.execute {
+                    // Back to continuous autofocus for the live view and the next page.
+                    runCatching { holder.camera?.cameraControl?.cancelFocusAndMetering() }
                     vm.shutterShots = (vm.shutterShots - 1).coerceAtLeast(0)
                     vm.tracker.onCaptured(bmp != null)
                     // The phone's position counts as known when it was read in the last 2 s.
@@ -356,6 +373,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
 
             override fun onError(exception: ImageCaptureException) {
                 mainExecutor.execute {
+                    runCatching { holder.camera?.cameraControl?.cancelFocusAndMetering() }
                     vm.shutterShots = (vm.shutterShots - 1).coerceAtLeast(0)
                     capturing = false
                     vm.tracker.onCaptured(false)
@@ -391,9 +409,10 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
             // Wait until the phone is steady, then shoot. Auto capture never shoots a shaking
             // phone: it gives up and re-arms instead (no motion-blurred photo).
             scope.launch {
-                val until = SystemClock.elapsedRealtime() + if (manual) 800 else 1500
-                while (shake.get() > STEADY_SHAKE && SystemClock.elapsedRealtime() < until) kotlinx.coroutines.delay(30)
-                if (!manual && (vm.captureHold || shake.get() > STEADY_SHAKE)) {
+                val steady = if (manual) MANUAL_STEADY_SHAKE else AUTO_STEADY_SHAKE
+                val until = SystemClock.elapsedRealtime() + if (manual) 800 else 2000
+                while (shake.get() > steady && SystemClock.elapsedRealtime() < until) kotlinx.coroutines.delay(20)
+                if (!manual && (vm.captureHold || shake.get() > steady)) {
                     capturing = false // the user tapped Import / the thumbnail meanwhile, or still shaking
                     vm.tracker.onCaptured(false)
                     return@launch
@@ -524,7 +543,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     runCatching { cam.cameraControl.setZoomRatio(zoom.coerceAtMost(max)) }
                 }
                 if (granted) {
-                    CameraPreview(holder, analyzer, flash.mode, hd = vm.hdMode)
+                    CameraPreview(holder, analyzer, flash.mode, hd = vm.hdMode, onFocalRatio = { vm.focalRatio = it })
                     val guide = vm.guideFrame
                     val book = vm.mode == ScanMode.BOOK && !qrMode
                     when {
@@ -730,7 +749,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
 // Camera
 
 @Composable
-private fun CameraPreview(holder: CameraHolder, analyzer: DocumentAnalyzer, flashMode: Int, hd: Boolean) {
+private fun CameraPreview(holder: CameraHolder, analyzer: DocumentAnalyzer, flashMode: Int, hd: Boolean, onFocalRatio: (Double?) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember {
@@ -780,6 +799,8 @@ private fun CameraPreview(holder: CameraHolder, analyzer: DocumentAnalyzer, flas
                     }
                 )
                 .setFlashMode(flashMode)
+                // Fast-capture mode otherwise compresses harder (about 85), which smudges small text.
+                .setJpegQuality(95)
                 .build()
 
             val analysis = ImageAnalysis.Builder()
@@ -795,6 +816,7 @@ private fun CameraPreview(holder: CameraHolder, analyzer: DocumentAnalyzer, flas
             try {
                 p.unbindAll()
                 holder.camera = p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture, analysis)
+                holder.camera?.let { onFocalRatio(focalRatioOf(it)) }
                 holder.capture = capture
                 holder.previewView = previewView
             } catch (t: Throwable) {

@@ -11,6 +11,9 @@ import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
@@ -347,6 +350,18 @@ object DocumentDetector {
      * the weakest side; a quad drifting onto text or background scores low.
      */
     fun scoreQuad(gray: Mat, quad: Quad, maxDim: Int = 1000): Double {
+        val ev = sideEvidence(gray, quad, maxDim, 1) ?: return 0.0
+        // A side hugging the photo border is a guess, not an edge: weak score.
+        val sides = DoubleArray(4) { if (ev[it][0] < 0) 0.3 else ev[it][0] }
+        return sides.average() * 0.4 + sides.min() * 0.6
+    }
+
+    /**
+     * Per side of [quad] and per [parts] equal pieces of it: the fraction of samples with a clear
+     * brightness step across the side (see [scoreQuad]); -1 for a piece lying on the photo border
+     * (no evidence either way). Null when the quad is too small to be a page.
+     */
+    private fun sideEvidence(gray: Mat, quad: Quad, maxDim: Int, parts: Int): Array<DoubleArray>? {
         val scale = min(1.0, maxDim.toDouble() / max(gray.cols(), gray.rows()))
         val small = Mat()
         val closed = Mat()
@@ -363,28 +378,178 @@ object DocumentDetector {
             }
             val p = quad.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
             val cx = p.sumOf { it.x } / 4; val cy = p.sumOf { it.y } / 4
-            if (polygonArea(p.toTypedArray()) < 0.05 * w * h) return 0.0
-            val sides = DoubleArray(4) { i ->
+            if (polygonArea(p.toTypedArray()) < 0.05 * w * h) return null
+            val n = 60
+            return Array(4) { i ->
                 val a = p[i]; val b = p[(i + 1) % 4]
                 val (nx, ny) = outwardNormal(a, b, cx, cy)
-                var pos = 0; var neg = 0; var usable = 0
-                val n = 60
+                val pos = IntArray(parts); val neg = IntArray(parts); val usable = IntArray(parts); val total = IntArray(parts)
                 for (j in 0 until n) {
+                    val k = min(parts - 1, j * parts / n)
+                    total[k]++
                     val t = 0.08 + 0.84 * j / (n - 1)
                     val x = a.x + (b.x - a.x) * t; val y = a.y + (b.y - a.y) * t
                     val o = at(x + nx * 4, y + ny * 4); val iv = at(x - nx * 4, y - ny * 4)
                     if (o < 0 || iv < 0) continue // on the photo border: no evidence either way
-                    usable++
+                    usable[k]++
                     val d = o - iv
-                    if (d >= 4) pos++ else if (d <= -4) neg++
+                    if (d >= 4) pos[k]++ else if (d <= -4) neg[k]++
                 }
-                // A side hugging the photo border is a guess, not an edge: weak score.
-                if (usable < n * 0.3) 0.3 else max(pos, neg).toDouble() / usable
+                DoubleArray(parts) { k -> if (usable[k] < total[k] * 0.3) -1.0 else max(pos[k], neg[k]).toDouble() / usable[k] }
             }
-            return sides.average() * 0.4 + sides.min() * 0.6
         } finally {
             small.release(); closed.release()
         }
+    }
+
+    /**
+     * Fast check (a few ms on a camera preview frame) that [quad] can be a real sheet of paper:
+     * convex, corner angles a page can show when photographed at a slant, sane proportions, not
+     * just the picture's own border, and its sides on real paper edges. Auto capture only counts
+     * down for an outline that passes, so a table edge, shadow or screen never fires the shutter.
+     */
+    fun isPlausibleDocument(gray: Mat, quad: Quad): Boolean {
+        val w = gray.cols(); val h = gray.rows()
+        val p = quad.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
+        var sign = 0
+        for (i in 0 until 4) {
+            val a = p[(i + 3) % 4]; val b = p[i]; val c = p[(i + 1) % 4]
+            val cr = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+            val sg = if (cr > 0) 1 else if (cr < 0) -1 else 0
+            if (sg == 0 || (sign != 0 && sg != sign)) return false // not convex
+            sign = sg
+            val v1x = a.x - b.x; val v1y = a.y - b.y; val v2x = c.x - b.x; val v2y = c.y - b.y
+            val cos = (v1x * v2x + v1y * v2y) / (hypot(v1x, v1y) * hypot(v2x, v2y) + 1e-9)
+            val deg = Math.toDegrees(kotlin.math.acos(cos.coerceIn(-1.0, 1.0)))
+            if (deg < 45 || deg > 135) return false
+        }
+        val (nw, nh) = naiveSize(quad, w, h)
+        if (max(nw, nh) / max(1.0, min(nw, nh)) > 4.5) return false
+        val ev = sideEvidence(gray, quad, 480, 1) ?: return false
+        val real = (0 until 4).filter { ev[it][0] >= 0 }
+        // Three or four sides on the picture border = the whole view, not a page in it.
+        if (real.size < 2) return false
+        val scores = real.map { ev[it][0] }
+        return scores.min() >= LIVE_SIDE_MIN && scores.average() >= LIVE_SIDE_MEAN
+    }
+
+    /**
+     * A page is a rectangle with straight sides. When one corner of [quad] was placed wrong (a
+     * finger or thumb over it, a curled or torn corner, a shadow), both sides meeting at it run off
+     * the paper edge while the other two sides sit on clear edges. Each of those two sides is then
+     * turned about its good corner until it lies on the real paper edge (searched within +-30
+     * degrees), and the corner is put where the two sides cross - correct also for a page
+     * photographed at a slant. Kept only when the new outline fits the page's edges better.
+     * About 1-3 ms.
+     */
+    fun completeMissingCorner(gray: Mat, quad: Quad, maxDim: Int = 800): Quad {
+        val ev = sideEvidence(gray, quad, maxDim, 1) ?: return quad
+        val sv = DoubleArray(4) { ev[it][0] }
+        fun strong(v: Double) = v < 0 || v >= SIDE_FOUND // on the photo border counts as fine
+        val bad = (0 until 4).filter { i ->
+            !strong(sv[(i + 3) % 4]) && !strong(sv[i]) && strong(sv[(i + 1) % 4]) && strong(sv[(i + 2) % 4])
+        }
+        if (bad.size != 1) return quad
+        val i = bad[0]
+        val scale = min(1.0, maxDim.toDouble() / max(gray.cols(), gray.rows()))
+        val small = Mat(); val closed = Mat()
+        try {
+            Imgproc.resize(gray, small, Size(gray.cols() * scale, gray.rows() * scale), 0.0, 0.0, Imgproc.INTER_AREA)
+            val w = small.cols(); val h = small.rows()
+            Imgproc.morphologyEx(small, closed, Imgproc.MORPH_CLOSE, rect(max(5, (max(w, h) / 80) or 1)))
+            Imgproc.GaussianBlur(closed, closed, Size(5.0, 5.0), 0.0)
+            val pix = ByteArray(w * h)
+            closed.get(0, 0, pix)
+            val p = quad.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
+            val cx = p.sumOf { it.x } / 4; val cy = p.sumOf { it.y } / 4
+            // Edge support of the ray from [a] at angle [ang], over the part away from the bad corner.
+            fun support(a: Point, ang: Double, len: Double): Double {
+                val dx = cos(ang); val dy = sin(ang)
+                var nx = -dy; var ny = dx
+                if (nx * (a.x + dx * len / 2 - cx) + ny * (a.y + dy * len / 2 - cy) < 0) { nx = -nx; ny = -ny }
+                var pos = 0; var neg = 0; var usable = 0
+                for (j in 0 until 40) {
+                    val t = (0.06 + 0.7 * j / 39) * len
+                    val x = a.x + dx * t; val y = a.y + dy * t
+                    val xo = (x + nx * 4).toInt(); val yo = (y + ny * 4).toInt()
+                    val xi = (x - nx * 4).toInt(); val yi = (y - ny * 4).toInt()
+                    if (xo !in 0 until w || yo !in 0 until h || xi !in 0 until w || yi !in 0 until h) continue
+                    usable++
+                    val d = (pix[yo * w + xo].toInt() and 0xFF) - (pix[yi * w + xi].toInt() and 0xFF)
+                    if (d >= 4) pos++ else if (d <= -4) neg++
+                }
+                return if (usable >= 12) max(pos, neg).toDouble() / usable else 0.0
+            }
+            val bc = p[i]
+            val lines = ArrayList<Pair<Point, Double>>(2)
+            for (anchor in listOf(p[(i + 3) % 4], p[(i + 1) % 4])) {
+                val base = atan2(bc.y - anchor.y, bc.x - anchor.x)
+                val len = hypot(bc.x - anchor.x, bc.y - anchor.y)
+                var bestS = -1.0; var bestA = base; var bestK = 0
+                for (k in -60..60) {
+                    val ang = base + Math.toRadians(k * 0.5)
+                    val sc = support(anchor, ang, len)
+                    // Ties go to the smaller turn.
+                    if (sc > bestS + 1e-9 || (abs(sc - bestS) < 1e-9 && abs(k) < abs(bestK))) { bestS = sc; bestA = ang; bestK = k }
+                }
+                if (bestS < SIDE_FOUND) return quad // that side's real edge isn't visible either
+                lines += anchor to bestA
+            }
+            val (a1, t1) = lines[0]; val (a2, t2) = lines[1]
+            val d1x = cos(t1); val d1y = sin(t1); val d2x = cos(t2); val d2y = sin(t2)
+            val det = d1x * (-d2y) - d1y * (-d2x)
+            if (abs(det) < 1e-6) return quad
+            val sAlong = ((a2.x - a1.x) * (-d2y) - (a2.y - a1.y) * (-d2x)) / det
+            val fx = ((a1.x + d1x * sAlong) / w).toFloat(); val fy = ((a1.y + d1y * sAlong) / h).toFloat()
+            if (fx !in -0.02f..1.02f || fy !in -0.02f..1.02f) return quad
+            val cand = quad.with(i, NPoint(fx.coerceIn(0f, 1f), fy.coerceIn(0f, 1f)))
+            val before = scoreQuad(gray, quad, maxDim); val after = scoreQuad(gray, cand, maxDim)
+            debugLog?.invoke("corner %d redrawn: score %.2f -> %.2f".format(i, before, after))
+            return if (after > before + 0.02) cand else quad
+        } finally {
+            small.release(); closed.release()
+        }
+    }
+
+    /**
+     * [q] moved inward by [mm] millimetres on every side (each side shifted along its inward
+     * normal, corners re-intersected), so the crop never shows a sliver of the surface behind the
+     * page. The page's short side is taken as [shortSideMm] (a typical book page) to turn mm into px.
+     */
+    fun insetByMm(q: Quad, imgW: Int, imgH: Int, mm: Double = 1.0, shortSideMm: Double = 170.0): Quad {
+        val p = q.points.map { Point(it.x.toDouble() * imgW, it.y.toDouble() * imgH) }
+        val (nw, nh) = naiveSize(q, imgW, imgH)
+        val d = min(nw, nh) / shortSideMm * mm
+        if (d < 0.5) return q
+        val cx = p.sumOf { it.x } / 4; val cy = p.sumOf { it.y } / 4
+        // Side i as the line nx*x + ny*y = c (outward normal), moved inward by d.
+        val lines = Array(4) { i ->
+            val a = p[i]; val b = p[(i + 1) % 4]
+            val (nx, ny) = outwardNormal(a, b, cx, cy)
+            doubleArrayOf(nx, ny, nx * a.x + ny * a.y - d)
+        }
+        val out = ArrayList<NPoint>(4)
+        for (i in 0 until 4) {
+            val l1 = lines[(i + 3) % 4]; val l2 = lines[i]
+            val det = l1[0] * l2[1] - l1[1] * l2[0]
+            if (abs(det) < 1e-9) return q
+            val x = (l1[2] * l2[1] - l1[1] * l2[2]) / det
+            val y = (l1[0] * l2[2] - l1[2] * l2[0]) / det
+            out += NPoint((x / imgW).toFloat().coerceIn(0f, 1f), (y / imgH).toFloat().coerceIn(0f, 1f))
+        }
+        return Quad(out[0], out[1], out[2], out[3])
+    }
+
+    /**
+     * The measured page ratio (long / short side) snapped to a standard paper size when it is
+     * within [tolerance] of one (A series incl. A4/A5, US Letter, Legal), so a slightly tilted
+     * photo gives an exact page; any other ratio (receipts, notebooks, books) is kept as measured
+     * - never forced into A4.
+     */
+    fun snapPaperRatio(measured: Double, tolerance: Double = 0.035): Double {
+        val r = if (measured < 1) 1 / measured else measured
+        val best = PAPER_RATIOS.minBy { abs(it - r) / it }
+        return if (abs(best - r) / best <= tolerance) best else r
     }
 
     /**
@@ -463,6 +628,14 @@ object DocumentDetector {
     }
 
     /** Guide rectangle of the given width/height [aspect], centred in a 3:4 portrait frame. */
+    /** Standard paper ratios (long / short): A series, US Letter, US Legal. */
+    private val PAPER_RATIOS = doubleArrayOf(sqrt(2.0), 11.0 / 8.5, 14.0 / 8.5)
+    /** Live auto capture: weakest / mean edge support of an outline's sides (see [isPlausibleDocument]). */
+    private const val LIVE_SIDE_MIN = 0.40
+    private const val LIVE_SIDE_MEAN = 0.55
+    /** A side with at least this much edge support counts as found (see [completeMissingCorner]). */
+    private const val SIDE_FOUND = 0.6
+
     fun guideFrame(aspect: Double, margin: Double = 0.06): Quad {
         val fw = min(3 * (1 - 2 * margin), 4 * (1 - 2 * margin) * aspect)
         val fh = fw / aspect
@@ -612,7 +785,7 @@ object DocumentDetector {
      * It estimates the focal length from the perspective itself, so it is correct regardless of
      * how strongly the phone is tilted. Falls back to measured edge lengths when degenerate.
      */
-    fun estimateAspect(quad: Quad, imgW: Int, imgH: Int): Double {
+    fun estimateAspect(quad: Quad, imgW: Int, imgH: Int, focalPx: Double? = null): Double {
         val u0 = imgW / 2.0
         val v0 = imgH / 2.0
         fun v(p: NPoint) = doubleArrayOf(p.x * imgW - u0, p.y * imgH - v0, 1.0)
@@ -624,8 +797,11 @@ object DocumentDetector {
         val n2 = DoubleArray(3) { k2 * m2[it] - m1[it] }
         val n3 = DoubleArray(3) { k3 * m3[it] - m1[it] }
         val den = n2[2] * n3[2]
-        if (abs(den) > 1e-9 && k2.isFinite() && k3.isFinite()) {
-            val f2 = -(n2[0] * n3[0] + n2[1] * n3[1]) / den
+        // With the lens's real focal length the ratio is exact in every case, also when the phone
+        // is tilted one way only (two sides parallel in the photo, den = 0), where estimating the
+        // focal length from the picture itself is impossible and the plain side lengths were used.
+        if ((focalPx != null || abs(den) > 1e-9) && k2.isFinite() && k3.isFinite()) {
+            val f2 = focalPx?.let { it * it } ?: (-(n2[0] * n3[0] + n2[1] * n3[1]) / den)
             if (f2 > 0) {
                 val r = sqrt(
                     (n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2] * f2) /
@@ -1139,7 +1315,7 @@ object DocumentDetector {
             val mapX = Mat(rows, outW, CvType.CV_32FC1); val mapY = Mat(rows, outW, CvType.CV_32FC1)
             mapX.put(0, 0, mxArr); mapY.put(0, 0, myArr)
             val part = out.submat(y0, y0 + rows, 0, outW)
-            Imgproc.remap(src, part, mapX, mapY, Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+            Imgproc.remap(src, part, mapX, mapY, Imgproc.INTER_CUBIC, Core.BORDER_REPLICATE)
             part.release(); mapX.release(); mapY.release()
             y0 += rows
         }
@@ -1173,7 +1349,7 @@ object DocumentDetector {
             val from = MatOfPoint2f(Point(s0.x * k, s0.y * k), Point(s1.x * k, s1.y * k), Point(o0.x * k, o0.y * k), Point(o1.x * k, o1.y * k))
             val to = MatOfPoint2f(at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0))
             val m = Imgproc.getPerspectiveTransform(from, to)
-            Imgproc.warpPerspective(src, plain, m, Size(pw.toDouble(), ph.toDouble()), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+            Imgproc.warpPerspective(src, plain, m, Size(pw.toDouble(), ph.toDouble()), Imgproc.INTER_CUBIC, Core.BORDER_REPLICATE)
             from.release(); to.release(); m.release()
         }
         val bPlain = lineBend(plain, alongY)
@@ -1434,7 +1610,7 @@ object DocumentDetector {
             val mapX = Mat(rows, w, CvType.CV_32FC1); val mapY = Mat(rows, w, CvType.CV_32FC1)
             mapX.put(0, 0, mxArr); mapY.put(0, 0, myArr)
             val part = out.submat(y0, y0 + rows, 0, w)
-            Imgproc.remap(src, part, mapX, mapY, Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+            Imgproc.remap(src, part, mapX, mapY, Imgproc.INTER_CUBIC, Core.BORDER_REPLICATE)
             part.release(); mapX.release(); mapY.release()
             y0 += rows
         }
@@ -1643,10 +1819,20 @@ object DocumentDetector {
      * @param forcedAspect optional page ratio (e.g. A4 = sqrt 2, ID card); either way round.
      * @param forcedOrientation [ORIENT_AUTO] keeps the measured orientation; otherwise forces it.
      */
-    fun warp(src: Mat, quad: Quad, forcedAspect: Double? = null, maxSide: Int = 4000, forcedOrientation: Int = ORIENT_AUTO): Mat {
+    fun warp(
+        src: Mat, quad: Quad, forcedAspect: Double? = null, maxSide: Int = 4000, forcedOrientation: Int = ORIENT_AUTO,
+        /** Measured proportions snapped to a standard paper size when close ([snapPaperRatio]). */
+        snapPaper: Boolean = false,
+        /** Lens focal length / long side of the photo, when known (camera photos). */
+        focalRatio: Double? = null,
+    ): Mat {
         val w0 = src.cols()
         val h0 = src.rows()
-        var ratio = estimateAspect(quad, w0, h0)
+        var ratio = estimateAspect(quad, w0, h0, focalRatio?.let { it * max(w0, h0) })
+        if (forcedAspect == null && snapPaper) {
+            val snapped = snapPaperRatio(ratio)
+            ratio = if (ratio >= 1) snapped else 1 / snapped
+        }
         if (forcedAspect != null) {
             val landscape = when (forcedOrientation) {
                 ORIENT_PORTRAIT -> false
