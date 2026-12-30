@@ -607,7 +607,7 @@ object DocumentDetector {
      * picture itself, so a dim room works too. Coloured or dark surroundings (patterned cloth, a
      * wooden table, a book cover) are left out - which edges alone can't tell on a busy pattern.
      */
-    private fun colourPaperMask(small: Mat, closeFrac: Double, openFrac: Double, satRef: Double? = null, satMax: Double? = null): Mat {
+    private fun colourPaperMask(small: Mat, closeFrac: Double, openFrac: Double, satRef: Double? = null, satMax: Double? = null, vFrac: Double = PAPER_V_BOOK): Mat {
         val hsv = Mat()
         Imgproc.cvtColor(small, hsv, Imgproc.COLOR_RGB2HSV)
         val n = small.cols() * small.rows()
@@ -621,7 +621,9 @@ object DocumentDetector {
         if (cnt > 0) for (v in 255 downTo 0) { acc += hist[v]; if (acc >= cnt * 0.10) { vref = v; break } }
         val sMax = satMax ?: max(55.0, (satRef ?: 0.0) + 35.0)
         val mask = Mat()
-        Core.inRange(hsv, Scalar(0.0, 0.0, 0.66 * vref), Scalar(180.0, sMax, 255.0), mask)
+        // [vFrac] of the paper's brightness: documents use 0.78, so a grey floor, stone or a wall
+        // (a little darker than white paper) is not paper; books 0.66 (pages shaded near the spine).
+        Core.inRange(hsv, Scalar(0.0, 0.0, vFrac * vref), Scalar(180.0, sMax, 255.0), mask)
         hsv.release()
         val short = min(small.cols(), small.rows())
         val k1 = max(3, (short * closeFrac).toInt() or 1); val k2 = max(3, (short * openFrac).toInt() or 1)
@@ -640,6 +642,38 @@ object DocumentDetector {
      * The paper found by [detectPaper]: its outline, and its mask for rating other outlines.
      */
     class PaperRegion(val quad: Quad, private val mask: ByteArray, private val w: Int, private val h: Int) {
+        val width get() = w
+        val height get() = h
+
+        /** Paper at pixel (x, y) of the mask (null outside the photo). */
+        fun paperAt(x: Double, y: Double): Boolean? {
+            val xi = x.toInt(); val yi = y.toInt()
+            return if (xi in 0 until w && yi in 0 until h) mask[yi * w + xi].toInt() != 0 else null
+        }
+
+        private fun perSide(q: Quad, test: (inside: Boolean?, outside: Boolean?) -> Boolean): DoubleArray {
+            val p = q.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
+            val cx = p.sumOf { it.x } / 4; val cy = p.sumOf { it.y } / 4
+            val off = max(2.0, min(w, h) * 0.015)
+            return DoubleArray(4) { i ->
+                val a = p[i]; val b = p[(i + 1) % 4]
+                val (nx, ny) = outwardNormal(a, b, cx, cy)
+                var good = 0; val n = 40
+                for (j in 0 until n) {
+                    val t = 0.08 + 0.84 * j / (n - 1)
+                    val x = a.x + (b.x - a.x) * t; val y = a.y + (b.y - a.y) * t
+                    if (test(paperAt(x - nx * off, y - ny * off), paperAt(x + nx * off, y + ny * off))) good++
+                }
+                good.toDouble() / n
+            }
+        }
+
+        /** Per side: paper just inside and none just outside (outside the photo counts as none). */
+        fun sideFit(q: Quad) = perSide(q) { i, o -> i == true && o != true }
+
+        /** Per side: share of places with paper just outside it (the side lies inside the paper). */
+        fun outsidePaper(q: Quad) = perSide(q) { _, o -> o == true }
+
         /**
          * How well [q] follows the paper's border by colour: per side, the fraction of places with
          * paper just inside and no paper just outside (outside the photo counts as no paper). Score
@@ -686,7 +720,7 @@ object DocumentDetector {
         }
     }
 
-    fun detectPaper(rgb: Mat, maxDim: Int = 640): PaperRegion? {
+    fun detectPaper(rgb: Mat, maxDim: Int = 640, vFrac: Double = PAPER_V_DOCUMENT): PaperRegion? {
         val s = min(1.0, maxDim.toDouble() / max(rgb.cols(), rgb.rows()))
         val small = Mat()
         Imgproc.resize(rgb, small, Size(rgb.cols() * s, rgb.rows() * s), 0.0, 0.0, Imgproc.INTER_AREA)
@@ -694,7 +728,7 @@ object DocumentDetector {
         // Two passes: the first finds the paper roughly, the second keeps only pixels as colourless
         // as that paper itself (its 90th percentile saturation + 15), which drops cream motifs on a
         // patterned cloth and so the thin bridges to a white wall or other paper-like things.
-        val rough = colourPaperMask(small, 0.02, 0.02)
+        val rough = colourPaperMask(small, 0.02, 0.02, vFrac = vFrac)
         val labels = Mat(); val stats = Mat(); val cents = Mat()
         val nLab = Imgproc.connectedComponentsWithStats(rough, labels, stats, cents)
         rough.release(); cents.release()
@@ -711,7 +745,7 @@ object DocumentDetector {
             for (v in 0..255) { acc += hist[v]; if (acc >= cnt * 0.9) { satMax = (v + 15.0).coerceIn(25.0, 55.0); break } }
         }
         labels.release(); stats.release()
-        val mask = colourPaperMask(small, 0.02, 0.02, satMax = satMax)
+        val mask = colourPaperMask(small, 0.02, 0.02, satMax = satMax, vFrac = vFrac)
         small.release()
         val maskBytes = ByteArray(w * h)
         mask.get(0, 0, maskBytes)
@@ -765,15 +799,132 @@ object DocumentDetector {
      * both agree; on a patterned cloth or next to a cover of the same brightness the edges are
      * fooled and the colour outline is right. About 10-20 ms at capture.
      */
-    fun preferPaper(rgb: Mat, gray: Mat, edgeQuad: Quad?): Quad? {
-        val region = detectPaper(rgb) ?: return edgeQuad
+    fun preferPaper(rgb: Mat, gray: Mat, edgeQuad: Quad?, book: Boolean = false): Quad? {
+        val region = detectPaper(rgb, vFrac = if (book) PAPER_V_BOOK else PAPER_V_DOCUMENT) ?: return edgeQuad
         val raw = region.quad
         val refined = refine(gray, raw)
         val paperQuad = if (region.fit(refined) >= region.fit(raw)) refined else raw
-        val pf = region.fit(paperQuad)
-        val ef = edgeQuad?.let { region.fit(it) } ?: -1.0
-        debugLog?.invoke("paper fit %.2f vs edges %.2f".format(pf, ef))
-        return if (pf >= 0.45 && pf > ef + 0.15 && isPaperDocument(region, gray, paperQuad)) paperQuad else edgeQuad
+        // Count the sides on the page's real border (edge OR paper evidence): an edge outline whose
+        // side runs along the gutter beside the next page is right although paper continues past
+        // it; a colour outline that swallowed the next page or a grey floor is not.
+        val paperOk = if (isPaperDocument(region, gray, paperQuad)) sidesOk(gray, paperQuad, region).count { it } else -1
+        val edgeOk = edgeQuad?.let { sidesOk(gray, it, region).count { ok -> ok } } ?: -1
+        debugLog?.invoke("sides ok: paper %d vs edges %d".format(paperOk, edgeOk))
+        // On a tie (a busy cloth fools the edge test on the cloth itself) the outline that follows
+        // the paper's border clearly better by colour wins.
+        val tieToPaper = paperOk == edgeOk && paperOk >= 0 && edgeQuad != null && region.fit(paperQuad) > region.fit(edgeQuad) + 0.15
+        val pick = if (paperOk > edgeOk || tieToPaper) paperQuad else edgeQuad ?: return null
+        // Sides that are still wrong are found again from the page's edge, corners from the lines.
+        return repairSides(gray, pick, region)
+    }
+
+    /**
+     * Per side of [quad]: is it on the page's real border? Yes when it lies on a real edge
+     * ([sideEvidence] on the closed picture, where thin printed lines are gone - a ruled line or
+     * a table border inside the page never counts) or when it has paper just inside and none just
+     * outside ([PaperRegion.sideFit]). A side on the picture border counts as fine.
+     */
+    private fun sidesOk(gray: Mat, quad: Quad, region: PaperRegion?): BooleanArray {
+        val ev = sideEvidence(gray, quad, 1000, 1)
+        val pf = region?.sideFit(quad)
+        return BooleanArray(4) { i ->
+            val e = ev?.get(i)?.get(0) ?: 0.0
+            e < 0 || e >= SIDE_EDGE_OK || (pf != null && pf[i] >= SIDE_PAPER_OK)
+        }
+    }
+
+    /**
+     * The page outline from its four side LINES. Every side that is not on the page's real border
+     * (see [sidesOk]: e.g. on a printed line inside the page, or out on the table) is found again:
+     * along it, the place where the paper really ends is searched outward (paper outside the side)
+     * or inward (no paper inside it), and a straight line is fitted through those places with
+     * stray ones (a thumb, a shadow) left out. Each corner is then where two side lines cross - so
+     * one or two corners hidden under a finger, or off the photo, are drawn from the lines' angles.
+     * [quad] is returned unchanged when nothing needs fixing or the result isn't a page.
+     */
+    fun repairSides(gray: Mat, quad: Quad, region: PaperRegion): Quad {
+        val ok = sidesOk(gray, quad, region)
+        val outsidePaper = region.outsidePaper(quad)
+        // A side on a strong line with paper beyond it may be a bold title or a ruled line inside
+        // the page: the paper's real end further out is looked for too (moved only to a clear,
+        // straight paper end). Beside a book's gutter the next page starts at once and nothing moves.
+        val probe = BooleanArray(4) { !ok[it] || outsidePaper[it] >= 0.6 }
+        if (probe.none { it }) return quad
+        val w = region.width; val h = region.height
+        val p = quad.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
+        val cx = p.sumOf { it.x } / 4; val cy = p.sumOf { it.y } / 4
+        fun through(a: Point, b: Point) = doubleArrayOf(a.y - b.y, b.x - a.x, a.x * b.y - b.x * a.y)
+        val lines = Array(4) { through(p[it], p[(it + 1) % 4]) }
+        val maxSteps = (min(w, h) * 0.35).toInt()
+        val run = max(3, (min(w, h) * 0.025).toInt())
+        var changed = false
+        for (i in 0 until 4) {
+            if (!probe[i]) continue
+            val a = p[i]; val b = p[(i + 1) % 4]
+            val (nx, ny) = outwardNormal(a, b, cx, cy)
+            val outward = outsidePaper[i] >= 0.5 // the side lies inside the page: the edge is further out
+            // Re-checking a side that looked right: the paper must stay ended for 8% of the page (or
+            // up to the photo's edge) - a bold title or a dark band inside the page is followed by
+            // paper again within that.
+            val need = if (ok[i]) max(run, (min(w, h) * 0.08).toInt()) else run
+            val ts = ArrayList<Double>(); val ds = ArrayList<Double>()
+            for (j in 0 until 40) {
+                val t = 0.08 + 0.84 * j / 39
+                val x0 = a.x + (b.x - a.x) * t; val y0 = a.y + (b.y - a.y) * t
+                val dir = if (outward) 1.0 else -1.0
+                // Outward: the first place where the paper ends for good. Inward: where it starts.
+                var found = Double.NaN
+                var k = 0
+                while (k < maxSteps) {
+                    val x = x0 + nx * dir * k; val y = y0 + ny * dir * k
+                    val here = region.paperAt(x, y) ?: break
+                    val wantChange = if (outward) !here else here
+                    if (wantChange) {
+                        var lasting = true
+                        for (r in 1..need) {
+                            val v = region.paperAt(x + nx * dir * r, y + ny * dir * r)
+                            if (v == null) break
+                            if ((if (outward) v else !v)) { lasting = false; break }
+                        }
+                        if (lasting) { found = dir * k; break }
+                    }
+                    k++
+                }
+                if (!found.isNaN()) { ts += t; ds += found }
+            }
+            if (ts.size < 12) continue
+            // Offset along the side's normal = c0 + c1 * t, outliers dropped.
+            val keep = BooleanArray(ts.size) { true }
+            var c0 = 0.0; var c1 = 0.0
+            repeat(4) {
+                var st = 0.0; var sd = 0.0; var stt = 0.0; var std = 0.0; var nn = 0
+                for (q in ts.indices) if (keep[q]) { st += ts[q]; sd += ds[q]; stt += ts[q] * ts[q]; std += ts[q] * ds[q]; nn++ }
+                val den = nn * stt - st * st
+                if (nn < 2 || abs(den) < 1e-9) return@repeat
+                c1 = (nn * std - st * sd) / den; c0 = (sd - c1 * st) / nn
+                for (q in ts.indices) keep[q] = abs(ds[q] - (c0 + c1 * ts[q])) <= max(2.0, min(w, h) * 0.012)
+            }
+            if (keep.count { it } < max(12, ts.size / 2)) continue
+            // A side that looked right only moves when the paper clearly goes on (3% or more)
+            // and its end is found along most of the side.
+            if (ok[i] && (min(c0, c0 + c1) < min(w, h) * 0.03 || keep.count { it } < ts.size * 0.7 || ts.size < 24)) continue
+            val a2 = Point(a.x + nx * c0, a.y + ny * c0)
+            val b2 = Point(b.x + nx * (c0 + c1), b.y + ny * (c0 + c1))
+            lines[i] = through(a2, b2)
+            changed = true
+        }
+        if (!changed) return quad
+        fun meet(l1: DoubleArray, l2: DoubleArray): NPoint? {
+            val x = l1[1] * l2[2] - l1[2] * l2[1]; val y = l1[2] * l2[0] - l1[0] * l2[2]; val z = l1[0] * l2[1] - l1[1] * l2[0]
+            if (abs(z) < 1e-9) return null
+            return NPoint((x / z / w).toFloat().coerceIn(0f, 1f), (y / z / h).toFloat().coerceIn(0f, 1f))
+        }
+        val c = arrayOfNulls<NPoint>(4)
+        for (i in 0 until 4) c[i] = meet(lines[(i + 3) % 4], lines[i]) ?: return quad
+        val out = Quad(c[0]!!, c[1]!!, c[2]!!, c[3]!!)
+        if (!plausibleShape(out, gray.cols(), gray.rows()) || out.area() < 0.1f) return quad
+        debugLog?.invoke("sides repaired %s -> %s".format(ok.joinToString { if (it) "ok" else "fix" }, out))
+        return out
     }
 
     /**
@@ -944,6 +1095,13 @@ object DocumentDetector {
     private const val MIN_SMOOTH = 0.15
     /** Smallest share of paper inside an outline found by colour. */
     private const val MIN_PAPER_FILL = 0.6
+    /** Paper brightness limit (fraction of the paper's own level) for documents and for books. */
+    private const val PAPER_V_DOCUMENT = 0.78
+    private const val PAPER_V_BOOK = 0.66
+    /** A side on a real edge (see [sidesOk]). */
+    private const val SIDE_EDGE_OK = 0.55
+    /** A side with paper inside and none outside along most of it (see [sidesOk]). */
+    private const val SIDE_PAPER_OK = 0.6
     /** A side with at least this much edge support counts as found (see [completeMissingCorner]). */
     private const val SIDE_FOUND = 0.6
 
