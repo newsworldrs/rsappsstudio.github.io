@@ -147,6 +147,24 @@ private class CameraHolder {
     var capture: ImageCapture? = null
     var camera: Camera? = null
     var previewView: PreviewView? = null
+    /** Continuous autofocus state of the latest preview frame (CaptureResult.CONTROL_AF_STATE), -1 unknown. */
+    val afState = java.util.concurrent.atomic.AtomicInteger(-1)
+}
+
+/** Reads the camera's autofocus state from every preview frame into [holder]. */
+@androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+private fun watchAutofocus(builder: Preview.Builder, holder: CameraHolder) {
+    androidx.camera.camera2.interop.Camera2Interop.Extender(builder).setSessionCaptureCallback(
+        object : android.hardware.camera2.CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(
+                session: android.hardware.camera2.CameraCaptureSession,
+                request: android.hardware.camera2.CaptureRequest,
+                result: android.hardware.camera2.TotalCaptureResult,
+            ) {
+                result.get(android.hardware.camera2.CaptureResult.CONTROL_AF_STATE)?.let { holder.afState.set(it) }
+            }
+        },
+    )
 }
 
 private enum class Flash(val mode: Int) {
@@ -486,6 +504,15 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                 takePhoto(ic, hint, frame, manual, liveSignature, gen, retake)
             }
         }
+        // The lens already sharp (continuous autofocus reports it on every preview frame): shoot
+        // straight away, the moment the page was confirmed - no new focus run, which made the lens
+        // sweep away from a sharp picture and back, varied the focus and left a gap of up to
+        // seconds between "aligned" and the photo. Only a lens still searching or unsure (and a
+        // retake after a blurry photo) gets a focus run first.
+        val af = holder.afState.get()
+        val lensSharp = af == android.hardware.camera2.CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
+            af == android.hardware.camera2.CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+        if (lensSharp && !retake) { shoot(); return }
         val cam = holder.camera
         val pv = holder.previewView
         val target = hint ?: frame
@@ -862,6 +889,7 @@ private fun CameraPreview(holder: CameraHolder, analyzer: DocumentAnalyzer, flas
 
             val preview = Preview.Builder()
                 .setResolutionSelector(selector(null, 0))
+                .also { watchAutofocus(it, holder) }
                 .build()
             preview.setSurfaceProvider(previewView.surfaceProvider)
 

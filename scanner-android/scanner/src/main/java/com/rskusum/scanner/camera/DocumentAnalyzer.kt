@@ -130,7 +130,11 @@ class DocumentAnalyzer(
                 if (!textMode) paperRegion?.let { r ->
                     val pf = r.fit(r.quad)
                     val ef = quad?.let { r.fit(it) } ?: -1.0
-                    if (pf >= 0.45 && pf > ef + 0.15) { quad = r.quad; byPaper = true; lastSource = "paper" }
+                    // Only a real sheet (paper fills it, page shape, plain areas): white lace or a
+                    // shiny cloth must never start the countdown.
+                    if (pf >= 0.45 && pf > ef + 0.15 && DocumentDetector.isPaperDocument(r, gray, r.quad)) {
+                        quad = r.quad; byPaper = true; lastSource = "paper"
+                    }
                 }
                 // Only a real sheet of paper may start the auto-capture countdown: an outline on a
                 // table edge, shadow, screen or the view's own border is dropped (a few ms).

@@ -603,6 +603,16 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             // In frame mode a real document shows at least two of its edges near the frame.
             val noDocument = if (imported || mode.extractText) false else if (frame != null) sidesFound == 0 || (sidesFound <= 1 && blank) else sidesFound == 0 && blank
             if (noDocument) throw Rejected(str(R.string.rs_scanner_no_document))
+            // Auto capture (no guide frame): the photo itself must show a real page - by its
+            // edges, or by its paper colour with a page's shape and plain areas. A photo of cloth,
+            // lace or a table that slipped past the live check is dropped, never kept as a page.
+            if (checkRepeat && !imported && frame == null && !mode.extractText && !DocumentDetector.isPlausibleDocument(gray, quad)) {
+                val small = smallRgb(photo, 800)
+                val paperOk = try {
+                    DocumentDetector.detectPaper(small)?.let { DocumentDetector.isPaperDocument(it, gray, quad) } ?: false
+                } finally { small.release() }
+                if (!paperOk) throw Rejected(str(R.string.rs_scanner_no_document))
+            }
             // Duplicate check against every page already scanned in this session.
             // Same page as one already in this session? Layout + feature matching: works whatever the
             // crop, tilt, lighting, or if the page was turned sideways / upside down.

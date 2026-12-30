@@ -409,7 +409,18 @@ object DocumentDetector {
      * down for an outline that passes, so a table edge, shadow or screen never fires the shutter.
      */
     fun isPlausibleDocument(gray: Mat, quad: Quad): Boolean {
-        val w = gray.cols(); val h = gray.rows()
+        if (!plausibleShape(quad, gray.cols(), gray.rows())) return false
+        val ev = sideEvidence(gray, quad, 480, 1) ?: return false
+        val real = (0 until 4).filter { ev[it][0] >= 0 }
+        // Three or four sides on the picture border = the whole view, not a page in it.
+        if (real.size < 2) return false
+        val scores = real.map { ev[it][0] }
+        if (scores.min() < LIVE_SIDE_MIN || scores.average() < LIVE_SIDE_MEAN) return false
+        return smoothFraction(gray, quad) >= MIN_SMOOTH
+    }
+
+    /** Convex, corner angles a page can show at a slant (45-135 degrees), proportions up to 4.5:1. */
+    fun plausibleShape(quad: Quad, w: Int, h: Int): Boolean {
         val p = quad.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
         var sign = 0
         for (i in 0 until 4) {
@@ -424,14 +435,52 @@ object DocumentDetector {
             if (deg < 45 || deg > 135) return false
         }
         val (nw, nh) = naiveSize(quad, w, h)
-        if (max(nw, nh) / max(1.0, min(nw, nh)) > 4.5) return false
-        val ev = sideEvidence(gray, quad, 480, 1) ?: return false
-        val real = (0 until 4).filter { ev[it][0] >= 0 }
-        // Three or four sides on the picture border = the whole view, not a page in it.
-        if (real.size < 2) return false
-        val scores = real.map { ev[it][0] }
-        return scores.min() >= LIVE_SIDE_MIN && scores.average() >= LIVE_SIDE_MEAN
+        return max(nw, nh) / max(1.0, min(nw, nh)) <= 4.5
     }
+
+    /**
+     * Share of the area inside [quad] that is smooth (local brightness spread under 6 levels at
+     * 480 px): a sheet of paper has plain areas between its text and pictures (22-97% measured on
+     * real pages, even dense ones), while sequins, lace, carpet or patterned cloth are textured
+     * all over (6% measured). A few ms.
+     */
+    fun smoothFraction(gray: Mat, quad: Quad): Double {
+        val s = min(1.0, 480.0 / max(gray.cols(), gray.rows()))
+        val small = Mat(); val f = Mat(); val m = Mat(); val m2 = Mat(); val sq = Mat(); val mask = Mat()
+        try {
+            Imgproc.resize(gray, small, Size(gray.cols() * s, gray.rows() * s), 0.0, 0.0, Imgproc.INTER_AREA)
+            small.convertTo(f, CvType.CV_32F)
+            Imgproc.blur(f, m, Size(7.0, 7.0))
+            Core.multiply(f, f, sq)
+            Imgproc.blur(sq, m2, Size(7.0, 7.0))
+            val w = small.cols(); val h = small.rows()
+            mask.create(h, w, CvType.CV_8U); mask.setTo(Scalar(0.0))
+            val poly = MatOfPoint(*quad.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }.toTypedArray())
+            Imgproc.fillPoly(mask, listOf(poly), Scalar(255.0))
+            poly.release()
+            val mean = FloatArray(w * h); val mean2 = FloatArray(w * h); val mk = ByteArray(w * h)
+            m.get(0, 0, mean); m2.get(0, 0, mean2); mask.get(0, 0, mk)
+            var inside = 0; var smooth = 0
+            for (i in 0 until w * h) {
+                if (mk[i].toInt() == 0) continue
+                inside++
+                val v = mean2[i] - mean[i] * mean[i]
+                if (v < 36f) smooth++ // spread (std) under 6 levels
+            }
+            return if (inside == 0) 0.0 else smooth.toDouble() / inside
+        } finally {
+            small.release(); f.release(); m.release(); m2.release(); sq.release(); mask.release()
+        }
+    }
+
+    /**
+     * An outline found by colour is a real sheet only when the paper fills most of it, it has a
+     * page's shape and plain areas (see [smoothFraction]) - white lace, a shiny fabric or a wall
+     * must never pass as a page.
+     */
+    fun isPaperDocument(region: PaperRegion, gray: Mat, quad: Quad): Boolean =
+        region.fit(quad) >= 0.45 && region.fillRatio(quad) >= MIN_PAPER_FILL &&
+            plausibleShape(quad, gray.cols(), gray.rows()) && smoothFraction(gray, quad) >= MIN_SMOOTH
 
     /**
      * A page is a rectangle with straight sides. When one corner of [quad] was placed wrong (a
@@ -620,6 +669,21 @@ object DocumentDetector {
             }
             return sides.average() * 0.4 + sides.min() * 0.6
         }
+
+        /** Share of the area inside [q] that is paper (sampled on a 24 x 24 grid). */
+        fun fillRatio(q: Quad): Double {
+            var inside = 0; var paper = 0
+            for (i in 0 until 24) for (j in 0 until 24) {
+                val u = (i + 0.5) / 24; val v = (j + 0.5) / 24
+                val x = (q.tl.x * (1 - u) * (1 - v) + q.tr.x * u * (1 - v) + q.br.x * u * v + q.bl.x * (1 - u) * v) * w
+                val y = (q.tl.y * (1 - u) * (1 - v) + q.tr.y * u * (1 - v) + q.br.y * u * v + q.bl.y * (1 - u) * v) * h
+                val xi = x.toInt(); val yi = y.toInt()
+                if (xi !in 0 until w || yi !in 0 until h) continue
+                inside++
+                if (mask[yi * w + xi].toInt() != 0) paper++
+            }
+            return if (inside == 0) 0.0 else paper.toDouble() / inside
+        }
     }
 
     fun detectPaper(rgb: Mat, maxDim: Int = 640): PaperRegion? {
@@ -709,7 +773,7 @@ object DocumentDetector {
         val pf = region.fit(paperQuad)
         val ef = edgeQuad?.let { region.fit(it) } ?: -1.0
         debugLog?.invoke("paper fit %.2f vs edges %.2f".format(pf, ef))
-        return if (pf >= 0.45 && pf > ef + 0.15) paperQuad else edgeQuad
+        return if (pf >= 0.45 && pf > ef + 0.15 && isPaperDocument(region, gray, paperQuad)) paperQuad else edgeQuad
     }
 
     /**
@@ -876,6 +940,10 @@ object DocumentDetector {
     /** Live auto capture: weakest / mean edge support of an outline's sides (see [isPlausibleDocument]). */
     private const val LIVE_SIDE_MIN = 0.40
     private const val LIVE_SIDE_MEAN = 0.55
+    /** Smallest share of plain area a page shows (see [smoothFraction]). */
+    private const val MIN_SMOOTH = 0.15
+    /** Smallest share of paper inside an outline found by colour. */
+    private const val MIN_PAPER_FILL = 0.6
     /** A side with at least this much edge support counts as found (see [completeMissingCorner]). */
     private const val SIDE_FOUND = 0.6
 
