@@ -154,6 +154,8 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      * stops at once, so no photo is taken in the background.
      */
     var captureHold by mutableStateOf(false)
+    /** The gallery picker is open (Import): the camera takes no photos at all until it closes. */
+    @Volatile var galleryOpen = false
 
     /** How long finding the page in the last photo took (ms): one part of [lastReadyMs]. */
     var lastCaptureMs by mutableStateOf(0L)

@@ -242,6 +242,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
     LaunchedEffect(Unit) { if (!granted) permissionLauncher.launch(Manifest.permission.CAMERA) }
 
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxGalleryPick())) { uris: List<Uri> ->
+        vm.galleryOpen = false
         if (uris.isNotEmpty()) {
             vm.importFromGallery(uris)
             onOpenReview()
@@ -249,8 +250,9 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
             vm.captureHold = false // picker closed without pictures: back to scanning
         }
     }
-    // Back on the camera (from the editor or the gallery): auto capture may run again.
-    LaunchedEffect(Unit) { vm.captureHold = false }
+    // Back on the camera (from the editor): auto capture may run again - but never while the
+    // gallery picker is still open (this screen can be rebuilt behind it).
+    LaunchedEffect(Unit) { if (!vm.galleryOpen) vm.captureHold = false }
 
     val state by vm.camera.collectAsStateWithLifecycle()
     val holder = remember { CameraHolder() }
@@ -396,6 +398,13 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     .getOrDefault(0.0) >= BLURRY_PHOTO
                 val blurry = bmp != null && (moved || soft)
                 mainExecutor.execute {
+                    if (vm.galleryOpen && !manual) {
+                        // An auto shot that was on its way when Import was tapped: dropped.
+                        bmp?.recycle()
+                        vm.shutterShots = (vm.shutterShots - 1).coerceAtLeast(0)
+                        vm.tracker.onCaptured(false)
+                        return@execute
+                    }
                     feedback() // phones that never report the exposure start
                     // Back to continuous autofocus - unless a newer capture is focusing already.
                     if (focusGen.get() == gen) runCatching { holder.camera?.cameraControl?.cancelFocusAndMetering() }
@@ -438,8 +447,12 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
     fun capture(manual: Boolean, liveSignature: com.rskusum.scanner.vision.PageSignature? = null, retake: Boolean = false) {
         val ic = holder.capture ?: return
         if (capturing) return
-        // The user is leaving the camera (gallery, editor): no more auto captures.
-        if (!manual && (vm.captureHold || !vm.captureAllowed)) { if (retake) vm.tracker.onCaptured(false); return }
+        // The user is leaving the camera (gallery, editor): no more auto captures, and no retake.
+        // While the gallery picker is open nothing is taken at all.
+        if (vm.galleryOpen || ((!manual || retake) && vm.captureHold) || (!manual && !vm.captureAllowed)) {
+            if (retake) vm.tracker.onCaptured(false)
+            return
+        }
         // Long batches: never more than a few photos waiting to be processed (bounded memory).
         if (vm.processingCaptures + vm.shutterShots >= MAX_QUEUED_CAPTURES) {
             if (manual) toast = context.getString(R.string.rs_scanner_preparing_scans)
@@ -465,7 +478,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                 val steady = if (manual) MANUAL_STEADY_SHAKE else AUTO_STEADY_SHAKE
                 val until = SystemClock.elapsedRealtime() + if (manual) 800 else 2000
                 while (shake.get() > steady && SystemClock.elapsedRealtime() < until) kotlinx.coroutines.delay(20)
-                if (!manual && (vm.captureHold || shake.get() > steady)) {
+                if (vm.galleryOpen || (!manual && (vm.captureHold || shake.get() > steady))) {
                     capturing = false // the user tapped Import / the thumbnail meanwhile, or still shaking
                     vm.tracker.onCaptured(false)
                     return@launch
@@ -520,7 +533,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
         analyzer.qrMode = qrMode
         analyzer.textMode = vm.mode.extractText && !qrMode
         analyzer.bookMode = vm.mode == ScanMode.BOOK && !qrMode
-        analyzer.paused = qrText != null
+        analyzer.paused = qrText != null || vm.galleryOpen
         analyzer.frame = if (qrMode) null else vm.guideFrame
         analyzer.knownPages = vm.knownSignatures
         analyzer.captureAllowed = vm.captureAllowed
@@ -780,7 +793,14 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
             pageCount = if (vm.mode.extractText) vm.textCaptures.size else vm.pages.size + vm.processingCaptures + vm.shutterShots,
             processing = vm.processingCaptures > 0 || vm.shutterShots > 0,
             onGallery = if (vm.options.galleryImport) ({
-                vm.captureHold = true // stop auto capture before the picker opens
+                // Stop the camera completely before the picker opens: no auto capture, the live
+                // detection paused at once (not only after the next screen refresh), the countdown
+                // reset, and a shot already on its way dropped (see takePhoto).
+                vm.captureHold = true
+                vm.galleryOpen = true
+                analyzer.autoCapture = false
+                analyzer.paused = true
+                vm.tracker.reset()
                 galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }) else null,
             onShutter = {
