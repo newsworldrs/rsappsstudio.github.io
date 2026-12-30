@@ -13,6 +13,7 @@ Branch `claude/scanner-enhancements`, waiting for approval (not released).
 - **Missing corner:** a corner that wasn't found (a thumb holding the page, a curled corner) is redrawn from the page's straight sides, for documents and for the open book.
 - **Busy backgrounds (patterned cloth, a cover as bright as the page):** the paper is also found by its colour (bright, nearly colourless), and that outline wins over the edge detectors when it follows the paper's border clearly better - at capture and in the live view. Tested on a real book photo on a patterned bedsheet: before, the outline ran over the cloth and both pages kept strips of it; now the outline sits on the book and the spine cut on the gutter.
 - **Book pages:** each flattened page is trimmed to its real paper edges (straight line fits; the spine side is kept), which also straightens a slightly turned page; the crop then sits 1 mm inside, so no table or neighbouring page shows.
+- **Auto crop 1 mm inside the edges in every mode:** the detected edges are unchanged; the final crop is moved 1 mm inward (documents and books by their paper size, ID card 54 mm, business card 55 mm), also for the crop screen's Auto button, so no outer part around the page is left to crop away by hand.
 - **Book upside down:** when the text of both pages reads upside down, the book was photographed top side down: both pages are turned upright and their order swapped (page 1 stays the left page).
 
 ## [2.0.3] - 2026-12-22

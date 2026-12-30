@@ -674,7 +674,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     // Only one page is in the picture: keep it whole instead of cutting it in half.
                     _messages.tryEmit(str(R.string.rs_scanner_book_single_page))
                     return listOf(
-                        Page(file, quad, mode.defaultFilter, mode.forcedAspect, frame = frame, fingerprint = fp)
+                        Page(file, insetCrop(quad, photoW, photoH, 170.0), mode.defaultFilter, mode.forcedAspect, frame = frame, fingerprint = fp)
                             .also { it.signature = sig; it.uprightPending = true; it.snapPaper = mode.snapPaper; it.focalRatio = lens }
                     )
                 }
@@ -753,9 +753,12 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                 file.delete() // the full spread photo is no longer needed
                 return pagesOut
             }
+            // Auto crop 1 mm inside the found edges (the edges themselves are found as before), so
+            // no sliver of the surface around the page is left to crop away by hand.
+            val cropQuad = if (sidesFound > 0 && quad != Quad.FULL) insetCrop(quad, photoW, photoH, mode.paperShortMm) else quad
             return listOf(
                 Page(
-                    file, quad, mode.defaultFilter, aspect, forcedOrientation = pageOrientationFor(mode, aspect, frame, imported),
+                    file, cropQuad, mode.defaultFilter, aspect, forcedOrientation = pageOrientationFor(mode, aspect, frame, imported),
                     frame = frame, fingerprint = fp, idGroup = idGroup, idSide = idSide,
                 ).also {
                     it.signature = sig; it.uprightPending = true
@@ -776,6 +779,10 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             photo.recycle()
         }
     }
+
+    /** The auto crop [quad] moved 1 mm inside the paper's edges ([shortMm] = the paper's short side). */
+    private fun insetCrop(quad: Quad, imgW: Int, imgH: Int, shortMm: Double): Quad =
+        DocumentDetector.insetByMm(quad, imgW, imgH, mm = 1.0, shortSideMm = shortMm)
 
     /** [photo] as an RGB Mat with its longer side at most [side]. */
     private fun smallRgb(photo: Bitmap, side: Int): Mat {
@@ -1359,6 +1366,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun autoDetect(page: Page, current: Quad?): Quad? = withContext(Dispatchers.Default) {
         val bmp = Images.decodeFile(page.originalFile, 2000) ?: return@withContext null
+        val bw = bmp.width; val bh = bmp.height
         val gray = Images.toGrayMat(bmp)
         val edgeMap = com.rskusum.scanner.vision.EdgeModel.get(getApplication())?.let { model ->
             val rgb = Images.toRgbMat(bmp)
@@ -1367,7 +1375,9 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         bmp.recycle()
         try {
             val priors = listOfNotNull(current, page.frame, page.quad).distinct()
-            DocumentDetector.autoDetect(gray, edgeMap, priors)
+            // 1 mm inside the found edges, like the capture's auto crop (cards: their real 54-55 mm).
+            val shortMm = if (page.forcedAspect != null && page.forcedAspect in 1.5..1.62) 54.0 else 210.0
+            DocumentDetector.autoDetect(gray, edgeMap, priors)?.let { insetCrop(it, bw, bh, shortMm) }
         } finally {
             gray.release()
             edgeMap?.release()

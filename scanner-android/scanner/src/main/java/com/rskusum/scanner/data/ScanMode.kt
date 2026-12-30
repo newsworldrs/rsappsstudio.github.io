@@ -25,6 +25,8 @@ enum class ScanMode(
      * Letter, Legal) only when it is within a few percent of one - never stretched into A4.
      */
     val snapPaper: Boolean = false,
+    /** Short side of the paper in mm, to turn the auto crop's 1 mm inset into pixels. */
+    val paperShortMm: Double = 210.0,
 ) {
     /** Whiteboards come out as A4 landscape pages. */
     WHITEBOARD(
@@ -40,8 +42,8 @@ enum class ScanMode(
     /** Front/back cover of a book, notebook or folder, as an A4 page in its original colours. */
     BOOK_COVER(com.rskusum.scanner.R.string.rs_scanner_mode_book_cover, ScanFilter.ORIGINAL, snapPaper = true),
     DOCUMENT(com.rskusum.scanner.R.string.rs_scanner_mode_document, ScanFilter.AUTO, snapPaper = true),
-    ID_CARD(com.rskusum.scanner.R.string.rs_scanner_mode_id_card, ScanFilter.AUTO, forcedAspect = 85.60 / 53.98, frameRatio = 85.60 / 53.98, defaultOrientation = FrameOrientation.LANDSCAPE),
-    BUSINESS_CARD(com.rskusum.scanner.R.string.rs_scanner_mode_business_card, ScanFilter.AUTO, forcedAspect = 85.0 / 55.0, frameRatio = 85.0 / 55.0, defaultOrientation = FrameOrientation.LANDSCAPE),
+    ID_CARD(com.rskusum.scanner.R.string.rs_scanner_mode_id_card, ScanFilter.AUTO, forcedAspect = 85.60 / 53.98, frameRatio = 85.60 / 53.98, defaultOrientation = FrameOrientation.LANDSCAPE, paperShortMm = 53.98),
+    BUSINESS_CARD(com.rskusum.scanner.R.string.rs_scanner_mode_business_card, ScanFilter.AUTO, forcedAspect = 85.0 / 55.0, frameRatio = 85.0 / 55.0, defaultOrientation = FrameOrientation.LANDSCAPE, paperShortMm = 55.0),
     /**
      * AI Text: live text highlighting in the camera; each capture is flattened, read on the device
      * (Tesseract) and opened in the AI Text screen with the text, the document type and key
