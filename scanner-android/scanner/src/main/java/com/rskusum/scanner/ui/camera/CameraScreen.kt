@@ -233,12 +233,10 @@ private const val MAX_QUEUED_CAPTURES = 3
  * about 6 px, which read as a blurry scan. Manual shots wait a little less strictly.
  */
 private const val AUTO_STEADY_SHAKE = 60
-/** Phone rotation (mrad/s, unsmoothed) during the exposure that blurs the photo: it is taken again. */
-private const val EXPOSURE_SHAKE = 150
+
 /** How long after the exposure starts the phone is watched (exposure time + rolling shutter). */
 private const val EXPOSURE_WATCH_MS = 150L
-/** [com.rskusum.scanner.vision.ImageEnhancer.photoBlur] from which the focus clearly missed. */
-private const val BLURRY_PHOTO = 2.8
+
 private const val MANUAL_STEADY_SHAKE = 90
 
 /** Back camera focal length / sensor long side, from the lens data (null when the phone doesn't say). */
@@ -360,8 +358,6 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
         onDispose { sm?.unregisterListener(listener) }
     }
 
-    // Set below, once capture() exists: takes a blurry photo again.
-    var captureAgain: ((Boolean, com.rskusum.scanner.vision.PageSignature?) -> Unit)? = null
 
     fun takePhoto(
         ic: ImageCapture, hint: Quad?, frame: Quad?, manual: Boolean, liveSignature: com.rskusum.scanner.vision.PageSignature?,
@@ -410,11 +406,6 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                 } finally {
                     image.close()
                 }
-                // Blurry? The phone moved during the exposure, or the focus missed (a soft page).
-                val moved = started.get() && exposePeak.get() >= EXPOSURE_SHAKE
-                val soft = bmp != null && runCatching { com.rskusum.scanner.vision.ImageEnhancer.photoBlur(bmp, hint ?: frame) }
-                    .getOrDefault(0.0) >= BLURRY_PHOTO
-                val blurry = bmp != null && (moved || soft)
                 mainExecutor.execute {
                     if (vm.galleryOpen && !manual) {
                         // An auto shot that was on its way when Import was tapped: dropped.
@@ -428,21 +419,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     // Back to continuous autofocus - unless a newer capture is focusing already.
                     if (focusGen.get() == gen) runCatching { holder.camera?.cameraControl?.cancelFocusAndMetering() }
                     vm.shutterShots = (vm.shutterShots - 1).coerceAtLeast(0)
-                    if (blurry && !retake) {
-                        // Thrown away and taken again at once (one retry), the user told to hold still.
-                        bmp?.recycle()
-                        vm.clearShutterPreview()
-                        vm.tracker.onCaptured(false)
-                        toast = context.getString(R.string.rs_scanner_blurry_retake)
-                        vm.tracker.onManualCaptureStarted(SystemClock.elapsedRealtime()) // no auto shot in between
-                        scope.launch {
-                            kotlinx.coroutines.delay(250)
-                            captureAgain?.invoke(manual, liveSignature)
-                        }
-                        return@execute
-                    }
                     vm.tracker.onCaptured(bmp != null)
-                    if (blurry) toast = context.getString(R.string.rs_scanner_blurry_kept)
                     // The phone's position counts as known when it was read in the last 2 s.
                     val sure = SystemClock.elapsedRealtime() - lastTiltAt.get() < 2000
                     if (bmp != null) {
@@ -543,7 +520,6 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
         }
     }
 
-    captureAgain = { m, sig -> capture(m, sig, retake = true) }
 
     analyzer = remember {
         DocumentAnalyzer(
