@@ -675,7 +675,10 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     _messages.tryEmit(str(R.string.rs_scanner_book_single_page))
                     return listOf(
                         Page(file, insetCrop(quad, photoW, photoH, 170.0), mode.defaultFilter, mode.forcedAspect, frame = frame, fingerprint = fp)
-                            .also { it.signature = sig; it.uprightPending = true; it.snapPaper = mode.snapPaper; it.focalRatio = lens }
+                            .also {
+                                it.signature = sig; it.uprightPending = true; it.snapPaper = mode.snapPaper; it.focalRatio = lens
+                                it.cameraPhoto = !imported; it.phoneTurn = if (!imported && rotationSure) deviceRotation else null
+                            }
                     )
                 }
                 // Whichever path found it, the spread's own outer edges are re-fit on the sharper
@@ -765,6 +768,8 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     // A gallery picture kept whole keeps its own proportions exactly.
                     it.snapPaper = mode.snapPaper && !(imported && quad == Quad.FULL)
                     it.focalRatio = lens
+                    it.cameraPhoto = !imported
+                    it.phoneTurn = if (!imported && rotationSure) deviceRotation else null
                 }
             )
         } catch (r: Rejected) {
@@ -856,9 +861,21 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             val small = Mat()
             Imgproc.resize(flat, small, org.opencv.core.Size(flat.cols() * s, flat.rows() * s), 0.0, 0.0, Imgproc.INTER_AREA)
             val fixedOrientation = page.forcedOrientation != DocumentDetector.ORIENT_AUTO
-            val turn = com.rskusum.scanner.vision.TextOrientation.uprightRotation(small, model, allowQuarter = !fixedOrientation)
+            // Camera photo: the phone's position decides quarter turns (held in portrait = no
+            // quarter turn); the text then only fixes upside down, or a quarter turn when its lines
+            // clearly run sideways in the picture.
+            val base = if (page.cameraPhoto) (page.phoneTurn ?: 0) else 0
+            val look = if (base == 0) small else Mat().also { r ->
+                Core.rotate(small, r, when (base) { 90 -> Core.ROTATE_90_CLOCKWISE; 180 -> Core.ROTATE_180; else -> Core.ROTATE_90_COUNTERCLOCKWISE })
+            }
+            val turn = com.rskusum.scanner.vision.TextOrientation.uprightRotation(
+                look, model, allowQuarter = !fixedOrientation, strictQuarter = page.cameraPhoto,
+            )
+            if (look !== small) look.release()
             small.release()
-            if (turn == 180 || (!fixedOrientation && turn != 0)) turn else null
+            val extra = if (turn == 180 || (!fixedOrientation && turn != 0)) turn else 0
+            val total = (base + extra) % 360
+            if (total != 0) total else null
         } catch (t: Throwable) {
             Log.e(TAG, "auto orientation failed", t)
             null

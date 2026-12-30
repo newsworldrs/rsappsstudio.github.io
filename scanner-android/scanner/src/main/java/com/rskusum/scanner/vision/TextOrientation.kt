@@ -24,7 +24,15 @@ object TextOrientation {
      * @param allowQuarter false when the page orientation is fixed (only a 180 degree fix is allowed).
      * @return clockwise rotation (0/90/180/270) that makes the text upright; 0 when unsure.
      */
-    fun uprightRotation(rgb: Mat, model: OrientationModel?, allowQuarter: Boolean): Int {
+    fun uprightRotation(
+        rgb: Mat, model: OrientationModel?, allowQuarter: Boolean,
+        /**
+         * Camera photos: the picture already follows the phone, so a quarter turn needs clearly
+         * sideways text lines - never the model's guess alone on a page without clear lines
+         * (contents pages, lists, small capitals), which turned upright pages sideways.
+         */
+        strictQuarter: Boolean = false,
+    ): Int {
         val gray = Mat()
         Imgproc.cvtColor(rgb, gray, Imgproc.COLOR_RGB2GRAY)
         try {
@@ -34,7 +42,7 @@ object TextOrientation {
             //    direction is unclear (tables, forms, mixed layouts).
             val none = Headlines(0, 0, 0)
             val rows = if (axis != Axis.COLUMNS) headlines(gray) else none
-            val cols = if (axis != Axis.ROWS && allowQuarter) {
+            val cols = if (axis != Axis.ROWS && allowQuarter && (!strictQuarter || axis == Axis.COLUMNS)) {
                 val r = Mat(); Core.rotate(gray, r, Core.ROTATE_90_CLOCKWISE)
                 headlines(r).also { r.release() }
             } else none
@@ -51,7 +59,7 @@ object TextOrientation {
             // 2. Other scripts: the line direction says sideways or not, the model up or down.
             if (model == null) return 0
             if (axis == null) {
-                if (!allowQuarter) return if (upsideDown(rgb, model)) 180 else 0
+                if (!allowQuarter || strictQuarter) return if (upsideDown(rgb, model)) 180 else 0
                 return allTurns(rgb, model)
             }
             if (axis == Axis.COLUMNS && !allowQuarter) return 0

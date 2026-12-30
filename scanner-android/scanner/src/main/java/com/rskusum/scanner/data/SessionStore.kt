@@ -68,6 +68,8 @@ internal class SessionStore(private val dir: File) {
         put("idSide", p.idSide)
         put("hd", p.hd)
         put("snap", p.snapPaper)
+        put("camera", p.cameraPhoto)
+        p.phoneTurn?.let { put("phoneTurn", it) }
         p.focalRatio?.let { put("focal", it) }
         p.smartLabel?.let { put("smart", it) }
         p.ocrText?.let { put("ocr", it) }
@@ -100,6 +102,8 @@ internal class SessionStore(private val dir: File) {
         page.uprightPending = o.optBoolean("upright")
         page.hd = o.optBoolean("hd")
         page.snapPaper = o.optBoolean("snap")
+        page.cameraPhoto = o.optBoolean("camera")
+        page.phoneTurn = if (o.has("phoneTurn")) o.getInt("phoneTurn") else null
         page.focalRatio = if (o.has("focal")) o.getDouble("focal") else null
         page.smartLabel = o.optString("smart").ifEmpty { null }
         page.ocrText = o.optString("ocr").ifEmpty { null }

@@ -53,6 +53,13 @@ class Page(
      * gallery pictures and flattened book pages): makes the measured page proportions exact.
      */
     var focalRatio: Double? = null
+    /** Taken with the camera (not a gallery picture): quarter turns follow the phone, see [phoneTurn]. */
+    var cameraPhoto = false
+    /**
+     * The turn the phone's position at capture asks for (0 portrait, 90 / 270 sideways, 180 upside
+     * down), when it was known; null when the phone lay too flat to tell.
+     */
+    var phoneTurn: Int? = null
     /** Layout + feature signature of the page at capture, for "same page again?" checks. */
     var signature: com.rskusum.scanner.vision.PageSignature? = null
     var processedFile by mutableStateOf<File?>(null)
