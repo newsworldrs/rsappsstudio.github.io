@@ -578,11 +578,16 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     // The paper's own colour outline competes (10-20 ms): on a patterned cloth or
                     // next to a cover as bright as the page the edge detectors lock onto the wrong
                     // lines - the outline that follows the paper's border by colour wins.
-                    val small = smallRgb(photo, 800)
-                    val chosen = try {
-                        DocumentDetector.preferPaper(small, gray, if (noEdges) null else edge)
-                    } finally {
-                        small.release()
+                    // Book mode only: there the colour outline finds a book on a patterned cloth. In
+                    // Document mode it wrapped an open book's two white pages (or a page and the
+                    // sheet beside it) into one outline, so the edge outline is kept there.
+                    val chosen = if (!mode.splitBook) (if (noEdges) null else edge) else {
+                        val small = smallRgb(photo, 800)
+                        try {
+                            DocumentDetector.preferPaper(small, gray, if (noEdges) null else edge)
+                        } finally {
+                            small.release()
+                        }
                     }
                     if (chosen == null || (noEdges && chosen === Quad.FULL)) { sidesFound = 0; Quad.FULL } else chosen
                 }

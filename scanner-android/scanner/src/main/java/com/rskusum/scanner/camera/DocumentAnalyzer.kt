@@ -123,11 +123,13 @@ class DocumentAnalyzer(
                 // Paper by colour (every 2nd frame, reused in between, a few ms): on a patterned
                 // cloth, or next to a book cover as bright as the page, the edge detectors lock onto
                 // the pattern; the paper's own colour outline then wins.
-                if (!textMode && frameCount % 2 == 0L) {
+                // (Book mode only - see ScannerViewModel: in Document mode the colour outline wraps
+                // an open book's two pages, or a page and the sheet beside it, into one.)
+                if (bookMode && !textMode && frameCount % 2 == 0L) {
                     paperRegion = runCatching { DocumentDetector.detectPaper(rgb, 480) }.getOrNull()
-                }
+                } else if (!bookMode) paperRegion = null
                 var byPaper = false
-                if (!textMode) paperRegion?.let { r ->
+                if (bookMode && !textMode) paperRegion?.let { r ->
                     val pf = r.fit(r.quad)
                     val ef = quad?.let { r.fit(it) } ?: -1.0
                     // Only a real sheet (paper fills it, page shape, plain areas): white lace or a
