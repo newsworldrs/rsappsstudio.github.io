@@ -219,6 +219,11 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** A shot that was dropped before it became a page: its instant thumbnail goes too. */
+    fun clearShutterPreview() {
+        if (processingCaptures == 0) pendingPreview = null
+    }
+
     var importing by mutableStateOf(false)
         private set
     /** Gallery pictures picked but not started yet. */
@@ -496,6 +501,8 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         try {
             var sidesFound = 4
             var aspect = mode.forcedAspect
+            // The corner model clearly saw a whole page (all four corners): that is a document.
+            var modelSawPage = false
             val rawQuad = when {
                 imported -> {
                     // Gallery picture: usually already cropped - the picture borders are the page
@@ -586,7 +593,9 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     // overrides the edge outline when they disagree (a bold title line, a table
                     // row or the facing page of an open book no longer cut or widen the crop).
                     val chosen = if (!mode.splitBook) {
-                        DocumentDetector.chooseOutline(gray, if (noEdges) null else edge, cornerCorners(photo))
+                        val corners = cornerCorners(photo)
+                        modelSawPage = corners?.quad != null && corners.corners == 4 && corners.confidence >= 0.35f
+                        DocumentDetector.chooseOutline(gray, if (noEdges) null else edge, corners)
                     } else {
                         val small = smallRgb(photo, 800)
                         try {
@@ -617,7 +626,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             // Auto capture (no guide frame): the photo itself must show a real page - by its
             // edges, or by its paper colour with a page's shape and plain areas. A photo of cloth,
             // lace or a table that slipped past the live check is dropped, never kept as a page.
-            if (checkRepeat && !imported && frame == null && !mode.extractText && !DocumentDetector.isPlausibleDocument(gray, quad)) {
+            if (checkRepeat && !imported && frame == null && !mode.extractText && !modelSawPage && !DocumentDetector.isPlausibleDocument(gray, quad)) {
                 val small = smallRgb(photo, 800)
                 val paperOk = try {
                     DocumentDetector.detectPaper(small)?.let { DocumentDetector.isPaperDocument(it, gray, quad) } ?: false

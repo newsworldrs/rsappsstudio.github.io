@@ -419,6 +419,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     if (vm.galleryOpen && !manual) {
                         // An auto shot that was on its way when Import was tapped: dropped.
                         bmp?.recycle()
+                        vm.clearShutterPreview()
                         vm.shutterShots = (vm.shutterShots - 1).coerceAtLeast(0)
                         vm.tracker.onCaptured(false)
                         return@execute
@@ -430,6 +431,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     if (blurry && !retake) {
                         // Thrown away and taken again at once (one retry), the user told to hold still.
                         bmp?.recycle()
+                        vm.clearShutterPreview()
                         vm.tracker.onCaptured(false)
                         toast = context.getString(R.string.rs_scanner_blurry_retake)
                         vm.tracker.onManualCaptureStarted(SystemClock.elapsedRealtime()) // no auto shot in between
@@ -437,14 +439,6 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                             kotlinx.coroutines.delay(250)
                             captureAgain?.invoke(manual, liveSignature)
                         }
-                        return@execute
-                    }
-                    if (blurry && !manual) {
-                        // Auto capture never keeps a blurry photo (a page being turned, a moving
-                        // hand): dropped, the countdown starts again.
-                        bmp?.recycle()
-                        vm.tracker.onCaptured(false)
-                        toast = context.getString(R.string.rs_scanner_blurry_retake)
                         return@execute
                     }
                     vm.tracker.onCaptured(bmp != null)
