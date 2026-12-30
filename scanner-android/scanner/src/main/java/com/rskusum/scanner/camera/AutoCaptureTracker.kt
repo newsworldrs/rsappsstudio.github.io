@@ -76,8 +76,6 @@ class AutoCaptureTracker(
     private var capturedScene: ByteArray? = null
     /** This frame looks like the last one (phone and page not moving). */
     private var sceneStill = false
-    /** How long a page outline has stayed in place while the picture itself was still. */
-    private var stillMs = 0L
 
     /** Countdown progress 0..1 (for the debug label). */
     @get:Synchronized
@@ -99,8 +97,9 @@ class AutoCaptureTracker(
 
         if (scene != null) {
             val p = prevScene
-            sceneStill = p != null && DocumentDetector.signatureDistance(scene, p) < SCENE_STEADY
-            if (sceneStill) sceneSteadyMs += dt else sceneSteadyMs = 0L
+            val diff = if (p != null) DocumentDetector.signatureDistance(scene, p) else Double.MAX_VALUE
+            sceneStill = diff < SCENE_STILL
+            if (diff < SCENE_STEADY) sceneSteadyMs += dt else sceneSteadyMs = 0L
             prevScene = scene
             lastScene = scene
             val c = capturedScene
@@ -128,7 +127,6 @@ class AutoCaptureTracker(
             if (lostFor > 700) {
                 anchor = null
                 progressMs = 0L
-                stillMs = 0L
                 outliers = 0
                 capturedSig = null // page left the view -> arm for the next one
             }
@@ -148,7 +146,6 @@ class AutoCaptureTracker(
         if (a == null) {
             anchor = quad
             progressMs = 0L
-            stillMs = 0L
             outliers = 0
         } else {
             val d = a.distanceTo(quad)
@@ -156,11 +153,11 @@ class AutoCaptureTracker(
                 outliers = 0
                 // Follow slowly when steady (kills jitter), faster when drifting.
                 anchor = a.lerp(quad, if (d <= steadyTolerance) 0.25f else 0.6f)
-                if (d <= steadyTolerance) progressMs += dt else progressMs = (progressMs - dt).coerceAtLeast(0L)
-                // Like Adobe Scan: a page in view with a still picture is "held steady" even when
-                // the live outline wobbles by a few percent (a corner hopping between the page edge
-                // and the book's inner edge). The exact crop is found on the full photo anyway.
-                if (sceneStill) stillMs += dt else stillMs = 0L
+                // Held steady: the outline stays put - or wobbles a little (a corner hopping between
+                // a page edge and the book's inner edge, up to 5%) while the picture itself is
+                // completely still. Anything else drains the countdown.
+                val held = d <= steadyTolerance || (sceneStill && d <= WOBBLE_TOLERANCE)
+                if (held) progressMs += dt else progressMs = (progressMs - dt).coerceAtLeast(0L)
             } else {
                 // Outlier: needs 3 consistent frames elsewhere before we believe the page moved.
                 val prevOutlier = outlierQuad
@@ -169,7 +166,6 @@ class AutoCaptureTracker(
                 if (outliers >= 3) {
                     anchor = quad
                     progressMs = 0L
-                    stillMs = 0L
                     outliers = 0
                 }
             }
@@ -191,7 +187,6 @@ class AutoCaptureTracker(
 
         if (shown.area() < minArea) {
             progressMs = 0L
-            stillMs = 0L
             return TrackerState(shown, CapturePhase.TOO_SMALL) to false
         }
 
@@ -203,15 +198,13 @@ class AutoCaptureTracker(
         return TrackerState(shown, CapturePhase.HOLD_STEADY, if (autoEnabled) p else 0f) to false
     }
 
-    private fun progress() =
-        maxOf(progressMs.toFloat() / stableMillis, stillMs.toFloat() / (stableMillis + STILL_EXTRA_MS)).coerceIn(0f, 1f)
+    private fun progress() = (progressMs.toFloat() / stableMillis).coerceIn(0f, 1f)
 
     /** Call when a capture (auto or manual) finished; blocks re-capture of the same page. */
     @Synchronized
     fun onCaptured(success: Boolean) {
         capturingSince = 0L
         progressMs = 0L
-        stillMs = 0L
         sceneSteadyMs = 0L
         if (success) {
             capturedSig = if (anchor != null) lastSig else null
@@ -228,7 +221,7 @@ class AutoCaptureTracker(
     fun reset() {
         anchor = null; progressMs = 0L; lastFrameAt = 0L; lostSince = 0L; outliers = 0
         outlierQuad = null; capturingSince = 0L; capturedSig = null
-        sceneSteadyMs = 0L; stillMs = 0L; sceneStill = false; prevScene = null; lastScene = null; capturedScene = null
+        sceneSteadyMs = 0L; sceneStill = false; prevScene = null; lastScene = null; capturedScene = null
     }
 
     private companion object {
@@ -237,7 +230,9 @@ class AutoCaptureTracker(
         /** Scene difference vs. the last capture that re-arms the fallback. */
         const val SCENE_CHANGED = 16.0
         const val FALLBACK_MILLIS = 1800L
-        /** A wobbling outline on a still picture waits this much longer than a steady one. */
-        const val STILL_EXTRA_MS = 250L
+        /** Stricter stillness (half of [SCENE_STEADY]) under which a wobbling outline still counts. */
+        const val SCENE_STILL = 2.0
+        /** Largest outline wobble accepted while the picture is completely still. */
+        const val WOBBLE_TOLERANCE = 0.05f
     }
 }

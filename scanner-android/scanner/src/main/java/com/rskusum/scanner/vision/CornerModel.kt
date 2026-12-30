@@ -131,7 +131,20 @@ class CornerModel internal constructor(private val net: Net) {
                 val a = pts[(m + 1) % 4]!!; val b = pts[(m + 2) % 4]!!; val c = pts[(m + 3) % 4]!!
                 pts[m] = NPoint((a.x + c.x - b.x).coerceIn(0f, 1f), (a.y + c.y - b.y).coerceIn(0f, 1f))
             }
-            return Result(Quad(pts[0]!!, pts[1]!!, pts[2]!!, pts[3]!!), found, conf, missing)
+            // The model names corners by the page's own direction (its "top-left" is the text's
+            // top-left), so a page lying sideways or upside down comes back turned. Re-ordered by
+            // position on the picture (TL, TR, BR, BL), like every other outline.
+            val ordered = byPosition(pts.map { it!! })
+            val missingAt = if (missing < 0) -1 else ordered.indexOf(pts[missing]!!)
+            return Result(Quad(ordered[0], ordered[1], ordered[2], ordered[3]), found, conf, missingAt)
+        }
+
+        /** Four corners sorted clockwise around their centre, starting at the top-left one. */
+        fun byPosition(p: List<NPoint>): List<NPoint> {
+            val cx = p.sumOf { it.x.toDouble() } / 4; val cy = p.sumOf { it.y.toDouble() } / 4
+            val cw = p.sortedBy { kotlin.math.atan2(it.y - cy, it.x - cx) } // y down: clockwise
+            val start = cw.indices.minBy { cw[it].x + cw[it].y }
+            return List(4) { cw[(start + it) % 4] }
         }
     }
 }

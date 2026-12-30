@@ -432,6 +432,9 @@ object DocumentDetector {
                 plausibleShape(it, gray.cols(), gray.rows())
         } ?: return edge
         if (edge == null) return m
+        // A guessed (completed) corner never overrides real edges: only a model that saw all four
+        // corners may replace the edge outline.
+        if (model.corners < 4) return edge
         // Agreement is judged on the corners the model really saw (a completed one is a guess).
         val agree = (0 until 4).filter { it != model.missing }.all { i ->
             val a = edge.points[i]; val b = m.points[i]

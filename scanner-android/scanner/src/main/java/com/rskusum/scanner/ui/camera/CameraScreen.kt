@@ -439,6 +439,14 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                         }
                         return@execute
                     }
+                    if (blurry && !manual) {
+                        // Auto capture never keeps a blurry photo (a page being turned, a moving
+                        // hand): dropped, the countdown starts again.
+                        bmp?.recycle()
+                        vm.tracker.onCaptured(false)
+                        toast = context.getString(R.string.rs_scanner_blurry_retake)
+                        return@execute
+                    }
                     vm.tracker.onCaptured(bmp != null)
                     if (blurry) toast = context.getString(R.string.rs_scanner_blurry_kept)
                     // The phone's position counts as known when it was read in the last 2 s.
