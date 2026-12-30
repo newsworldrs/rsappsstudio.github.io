@@ -333,4 +333,6 @@
     <string name="rs_scanner_no_text_tips">Hold the phone a little closer, keep the text sharp and well lit, and try again.</string>
     <string name="rs_scanner_delete">Delete</string>
     <string name="rs_scanner_scan_again">Scan again</string>
+    <string name="rs_scanner_blurry_retake">Photo was blurry - hold still, taking it again</string>
+    <string name="rs_scanner_blurry_kept">This photo may be blurry - hold the phone still and retake it if needed</string>
 </resources>

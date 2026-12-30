@@ -330,6 +330,28 @@ object ImageEnhancer {
      * of its strongest edges (99th percentile of the gradient). About 1-1.5 for a sharp scan at
      * 1600 px, more for a soft one.
      */
+    /**
+     * How out of focus a camera photo is: [edgeBlur] on a full-resolution window (at most 1200 px)
+     * in the middle of the page ([around], or the photo's centre). About 1 for a sharp photo, 2.8
+     * or more when the focus clearly missed. ~30 ms.
+     */
+    fun photoBlur(photo: android.graphics.Bitmap, around: com.rskusum.scanner.vision.Quad?): Double {
+        val w = photo.width; val h = photo.height
+        val win = minOf(1200, minOf(w, h) / 2)
+        if (win < 64) return 0.0
+        val cx = around?.points?.map { it.x }?.average() ?: 0.5
+        val cy = around?.points?.map { it.y }?.average() ?: 0.5
+        val x0 = (cx * w - win / 2).toInt().coerceIn(0, w - win)
+        val y0 = (cy * h - win / 2).toInt().coerceIn(0, h - win)
+        val crop = android.graphics.Bitmap.createBitmap(photo, x0, y0, win, win)
+        val gray = com.rskusum.scanner.data.Images.toGrayMat(crop)
+        if (crop !== photo) crop.recycle()
+        val f = Mat()
+        gray.convertTo(f, CvType.CV_32F, 1.0 / 255.0)
+        gray.release()
+        return try { edgeBlur(f) } finally { f.release() }
+    }
+
     private fun edgeBlur(l: Mat): Double {
         fun strength(m: Mat): Double {
             val gx = Mat(); val gy = Mat(); val mag = Mat()

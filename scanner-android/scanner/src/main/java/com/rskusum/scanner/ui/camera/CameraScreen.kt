@@ -215,6 +215,12 @@ private const val MAX_QUEUED_CAPTURES = 3
  * about 6 px, which read as a blurry scan. Manual shots wait a little less strictly.
  */
 private const val AUTO_STEADY_SHAKE = 60
+/** Phone rotation (mrad/s, unsmoothed) during the exposure that blurs the photo: it is taken again. */
+private const val EXPOSURE_SHAKE = 150
+/** How long after the exposure starts the phone is watched (exposure time + rolling shutter). */
+private const val EXPOSURE_WATCH_MS = 150L
+/** [com.rskusum.scanner.vision.ImageEnhancer.photoBlur] from which the focus clearly missed. */
+private const val BLURRY_PHOTO = 2.8
 private const val MANUAL_STEADY_SHAKE = 90
 
 /** Back camera focal length / sensor long side, from the lens data (null when the phone doesn't say). */
@@ -313,6 +319,11 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
     // Hand shake (gyroscope, rad/s x 1000, smoothed): the shutter waits for a steady moment so the
     // photo is not motion-blurred.
     val shake = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    // Strongest phone rotation while a photo is really being exposed (see takePhoto).
+    val exposeUntil = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    val exposePeak = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    // Each capture's focus request; only the latest one may be released after its photo.
+    val focusGen = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     DisposableEffect(Unit) {
         val sm = context.getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
         val gyro = sm?.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE)
@@ -321,6 +332,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                 val v = e.values
                 val speed = kotlin.math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) * 1000f
                 shake.set((shake.get() * 0.6f + speed * 0.4f).toInt())
+                if (SystemClock.elapsedRealtime() < exposeUntil.get()) exposePeak.accumulateAndGet(speed.toInt()) { a, b -> maxOf(a, b) }
             }
             override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) = Unit
         }
@@ -328,23 +340,44 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
         onDispose { sm?.unregisterListener(listener) }
     }
 
-    fun takePhoto(ic: ImageCapture, hint: Quad?, frame: Quad?, manual: Boolean, liveSignature: com.rskusum.scanner.vision.PageSignature?) {
+    // Set below, once capture() exists: takes a blurry photo again.
+    var captureAgain: ((Boolean, com.rskusum.scanner.vision.PageSignature?) -> Unit)? = null
+
+    fun takePhoto(
+        ic: ImageCapture, hint: Quad?, frame: Quad?, manual: Boolean, liveSignature: com.rskusum.scanner.vision.PageSignature?,
+        gen: Int, retake: Boolean,
+    ) {
         // Instant thumbnail: what the preview shows right now, cut out with the live outline.
         // It appears in the thumbnail the moment the shutter fires; the real photo replaces it.
         vm.shutterShots++
         runCatching { holder.previewView?.bitmap }.getOrNull()?.let { vm.showShutterPreview(it, hint ?: frame) }
-        // Shutter feedback fires now, with the button press, like a real camera - not after the
-        // photo comes back. The sensor has already captured the frame by this point; what used to
-        // delay the sound was the camera HAL still processing/encoding it, which has nothing to do
-        // with whether the phone was held still. The button is free again at once too.
         capturing = false
-        sound.play(MediaActionSound.SHUTTER_CLICK)
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        scope.launch {
-            flashOverlay.snapTo(0.8f)
-            flashOverlay.animateTo(0f, tween(320))
+        // Shutter sound, vibration and flash come when the sensor really starts exposing the photo
+        // (onCaptureStarted), not at the button press: the exposure begins 100-300 ms after the
+        // request, and a click heard earlier made people move the phone - or turn to the next page -
+        // while the picture was still being taken, which blurred it.
+        val fed = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun feedback() {
+            if (!fed.compareAndSet(false, true)) return
+            sound.play(MediaActionSound.SHUTTER_CLICK)
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            scope.launch {
+                flashOverlay.snapTo(0.8f)
+                flashOverlay.animateTo(0f, tween(320))
+            }
         }
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
+        exposePeak.set(0)
+        exposeUntil.set(SystemClock.elapsedRealtime() + 600) // until the exposure is known to have started
         ic.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureStarted() {
+                // The exposure starts now: watch the phone for its duration plus rolling shutter.
+                started.set(true)
+                exposePeak.set(0)
+                exposeUntil.set(SystemClock.elapsedRealtime() + EXPOSURE_WATCH_MS)
+                mainExecutor.execute { feedback() }
+            }
+
             override fun onCaptureSuccess(image: ImageProxy) {
                 // The photo is turned upright in its pixels (as in 1.6.0), whatever way the phone or
                 // the screen is turned; the saved page photo never depends on an EXIF tag.
@@ -357,11 +390,30 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                 } finally {
                     image.close()
                 }
+                // Blurry? The phone moved during the exposure, or the focus missed (a soft page).
+                val moved = started.get() && exposePeak.get() >= EXPOSURE_SHAKE
+                val soft = bmp != null && runCatching { com.rskusum.scanner.vision.ImageEnhancer.photoBlur(bmp, hint ?: frame) }
+                    .getOrDefault(0.0) >= BLURRY_PHOTO
+                val blurry = bmp != null && (moved || soft)
                 mainExecutor.execute {
-                    // Back to continuous autofocus for the live view and the next page.
-                    runCatching { holder.camera?.cameraControl?.cancelFocusAndMetering() }
+                    feedback() // phones that never report the exposure start
+                    // Back to continuous autofocus - unless a newer capture is focusing already.
+                    if (focusGen.get() == gen) runCatching { holder.camera?.cameraControl?.cancelFocusAndMetering() }
                     vm.shutterShots = (vm.shutterShots - 1).coerceAtLeast(0)
+                    if (blurry && !retake) {
+                        // Thrown away and taken again at once (one retry), the user told to hold still.
+                        bmp?.recycle()
+                        vm.tracker.onCaptured(false)
+                        toast = context.getString(R.string.rs_scanner_blurry_retake)
+                        vm.tracker.onManualCaptureStarted(SystemClock.elapsedRealtime()) // no auto shot in between
+                        scope.launch {
+                            kotlinx.coroutines.delay(250)
+                            captureAgain?.invoke(manual, liveSignature)
+                        }
+                        return@execute
+                    }
                     vm.tracker.onCaptured(bmp != null)
+                    if (blurry) toast = context.getString(R.string.rs_scanner_blurry_kept)
                     // The phone's position counts as known when it was read in the last 2 s.
                     val sure = SystemClock.elapsedRealtime() - lastTiltAt.get() < 2000
                     if (bmp != null) {
@@ -373,7 +425,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
 
             override fun onError(exception: ImageCaptureException) {
                 mainExecutor.execute {
-                    runCatching { holder.camera?.cameraControl?.cancelFocusAndMetering() }
+                    if (focusGen.get() == gen) runCatching { holder.camera?.cameraControl?.cancelFocusAndMetering() }
                     vm.shutterShots = (vm.shutterShots - 1).coerceAtLeast(0)
                     capturing = false
                     vm.tracker.onCaptured(false)
@@ -383,11 +435,11 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
         })
     }
 
-    fun capture(manual: Boolean, liveSignature: com.rskusum.scanner.vision.PageSignature? = null) {
+    fun capture(manual: Boolean, liveSignature: com.rskusum.scanner.vision.PageSignature? = null, retake: Boolean = false) {
         val ic = holder.capture ?: return
         if (capturing) return
         // The user is leaving the camera (gallery, editor): no more auto captures.
-        if (!manual && (vm.captureHold || !vm.captureAllowed)) return
+        if (!manual && (vm.captureHold || !vm.captureAllowed)) { if (retake) vm.tracker.onCaptured(false); return }
         // Long batches: never more than a few photos waiting to be processed (bounded memory).
         if (vm.processingCaptures + vm.shutterShots >= MAX_QUEUED_CAPTURES) {
             if (manual) toast = context.getString(R.string.rs_scanner_preparing_scans)
@@ -395,6 +447,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
         }
         capturing = true
         if (manual) vm.tracker.onManualCaptureStarted(SystemClock.elapsedRealtime())
+        val gen = focusGen.incrementAndGet()
         val hint = analyzer.lastQuad
         val frame = vm.guideFrame
 
@@ -417,7 +470,7 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
                     vm.tracker.onCaptured(false)
                     return@launch
                 }
-                takePhoto(ic, hint, frame, manual, liveSignature)
+                takePhoto(ic, hint, frame, manual, liveSignature, gen, retake)
             }
         }
         val cam = holder.camera
@@ -429,13 +482,26 @@ fun CameraScreen(vm: ScannerViewModel, onOpenReview: () -> Unit, onHome: (() -> 
             val action = FocusMeteringAction.Builder(pv.meteringPointFactory.createPoint(cx, cy), FocusMeteringAction.FLAG_AF)
                 .disableAutoCancel()
                 .build()
-            runCatching { cam.cameraControl.startFocusAndMetering(action).addListener({ shoot() }, mainExecutor) }
-                .onFailure { shoot() }
-            scope.launch { kotlinx.coroutines.delay(if (manual) 700 else 1500); shoot() }
+            // Shoot when the lens has really focused. A failed or cancelled focus (the camera still
+            // hunting, a newer request) used to fire the shutter at once, out of focus: it now
+            // focuses once more and otherwise waits for the time limit below.
+            var retried = false
+            fun focus() {
+                val f = runCatching { cam.cameraControl.startFocusAndMetering(action) }.getOrNull()
+                if (f == null) { shoot(); return }
+                f.addListener({
+                    val ok = runCatching { f.get().isFocusSuccessful }.getOrDefault(false)
+                    if (ok) shoot() else if (!retried && !shot) { retried = true; focus() }
+                }, mainExecutor)
+            }
+            focus()
+            scope.launch { kotlinx.coroutines.delay(if (manual) 900 else 1800); shoot() }
         } else {
             shoot()
         }
     }
+
+    captureAgain = { m, sig -> capture(m, sig, retake = true) }
 
     analyzer = remember {
         DocumentAnalyzer(
