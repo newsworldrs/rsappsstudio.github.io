@@ -18,3 +18,12 @@ converted to TensorFlow Lite with onnx2tf (weights quantized to 8 bit), then bac
 (tf2onnx) with the weights expanded to float, to run on OpenCV's DNN module.
 Copyright RapidAI / PaddlePaddle Authors. Licensed under the Apache License, Version 2.0
 http://www.apache.org/licenses/LICENSE-2.0
+
+docaligner_lcnet100.onnx
+
+Document corner detection model (DocAligner, heatmap_reg LCNet-100) by DocsaidLab
+https://github.com/DocsaidLab/DocAligner
+Copyright DocsaidLab. Licensed under the Apache License, Version 2.0
+http://www.apache.org/licenses/LICENSE-2.0
+Modified for OpenCV's DNN module: constant sub-graphs folded and each Einsum weighted sum
+rewritten as the equivalent Mul/Add nodes (same outputs within 2e-7).

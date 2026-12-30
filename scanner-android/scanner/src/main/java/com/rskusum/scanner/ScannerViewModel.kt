@@ -277,6 +277,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
         // the camera nor the first page waits for them.
         viewModelScope.launch(Dispatchers.Default) {
             com.rskusum.scanner.vision.EdgeModel.get(getApplication())
+            com.rskusum.scanner.vision.CornerModel.get(getApplication())
             com.rskusum.scanner.vision.OrientationModel.get(getApplication())
         }
         refreshDocuments()
@@ -581,7 +582,12 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     // Book mode only: there the colour outline finds a book on a patterned cloth. In
                     // Document mode it wrapped an open book's two white pages (or a page and the
                     // sheet beside it) into one outline, so the edge outline is kept there.
-                    val chosen = if (!mode.splitBook) (if (noEdges) null else edge) else {
+                    // Document mode: the learned corner model sees the page as a whole and
+                    // overrides the edge outline when they disagree (a bold title line, a table
+                    // row or the facing page of an open book no longer cut or widen the crop).
+                    val chosen = if (!mode.splitBook) {
+                        DocumentDetector.chooseOutline(gray, if (noEdges) null else edge, cornerCorners(photo))
+                    } else {
                         val small = smallRgb(photo, 800)
                         try {
                             DocumentDetector.preferPaper(small, gray, if (noEdges) null else edge)
@@ -855,6 +861,13 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Page-edge probability map of the learned edge model (null when the model is unavailable). */
+    /** Learned page corners on a small copy of [photo] (null when the model is unavailable). */
+    private fun cornerCorners(photo: Bitmap): com.rskusum.scanner.vision.CornerModel.Result? =
+        com.rskusum.scanner.vision.CornerModel.get(getApplication())?.let { model ->
+            val rgb = smallRgb(photo, 512)
+            try { model.run(rgb) } finally { rgb.release() }
+        }
+
     private fun edgeProbability(photo: Bitmap): Mat? =
         com.rskusum.scanner.vision.EdgeModel.get(getApplication())?.let { model ->
             // The model sees 256x256: convert a small copy, not the full photo.
@@ -1406,12 +1419,21 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             val rgb = Images.toRgbMat(bmp)
             model.run(rgb).also { rgb.release() }
         }
+        // Book pages keep the edge search (each half is a page of a spread, not a whole sheet).
+        val corners = if (page.bookHalf >= 0) null else com.rskusum.scanner.vision.CornerModel.get(getApplication())?.let { model ->
+            val rgb = Images.toRgbMat(bmp)
+            try { model.run(rgb) } finally { rgb.release() }
+        }
         bmp.recycle()
         try {
             val priors = listOfNotNull(current, page.frame, page.quad).distinct()
             // 1 mm inside the found edges, like the capture's auto crop (cards: their real 54-55 mm).
             val shortMm = if (page.forcedAspect != null && page.forcedAspect in 1.5..1.62) 54.0 else 210.0
-            DocumentDetector.autoDetect(gray, edgeMap, priors)?.let { insetCrop(it, bw, bh, shortMm) }
+            val edge = DocumentDetector.autoDetect(gray, edgeMap, priors)
+            val found = if (corners == null) edge else DocumentDetector.chooseOutline(gray, edge, corners)?.let {
+                if (it === edge) it else DocumentDetector.refine(gray, it)
+            }
+            found?.let { insetCrop(it, bw, bh, shortMm) }
         } finally {
             gray.release()
             edgeMap?.release()

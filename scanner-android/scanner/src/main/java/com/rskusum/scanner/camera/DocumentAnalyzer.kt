@@ -22,7 +22,7 @@ import org.opencv.objdetect.QRCodeDetector
  * gradient detector only if the model finds nothing (or failed to load).
  */
 class DocumentAnalyzer(
-    private val tracker: AutoCaptureTracker,
+    val tracker: AutoCaptureTracker,
     /** The learned edge model once it is loaded (loads in the background; null = not ready / off). */
     private val edgeModel: () -> EdgeModel?,
     private val onState: (TrackerState) -> Unit,

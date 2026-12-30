@@ -419,6 +419,27 @@ object DocumentDetector {
         return smoothFraction(gray, quad) >= MIN_SMOOTH
     }
 
+    /**
+     * Chooses the page outline from the edge search ([edge]) and the learned corner model
+     * ([model]). When both agree the edge outline is kept (it sits on the exact edge pixels).
+     * When they disagree the corner model wins: it sees the page as a whole, so it is not fooled
+     * by a bold title line, a table row, the facing page of an open book or a busy table top -
+     * the cases where the edge search stops short or runs too far.
+     */
+    fun chooseOutline(gray: Mat, edge: Quad?, model: CornerModel.Result?): Quad? {
+        val m = model?.quad?.takeIf {
+            model.confidence >= MODEL_MIN_CONF && it.area() >= MODEL_MIN_AREA &&
+                plausibleShape(it, gray.cols(), gray.rows())
+        } ?: return edge
+        if (edge == null) return m
+        // Agreement is judged on the corners the model really saw (a completed one is a guess).
+        val agree = (0 until 4).filter { it != model.missing }.all { i ->
+            val a = edge.points[i]; val b = m.points[i]
+            hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()) <= MODEL_AGREE
+        }
+        return if (agree) edge else m
+    }
+
     /** Convex, corner angles a page can show at a slant (45-135 degrees), proportions up to 4.5:1. */
     fun plausibleShape(quad: Quad, w: Int, h: Int): Boolean {
         val p = quad.points.map { Point(it.x.toDouble() * w, it.y.toDouble() * h) }
@@ -942,6 +963,9 @@ object DocumentDetector {
     private const val LIVE_SIDE_MEAN = 0.55
     /** Smallest share of plain area a page shows (see [smoothFraction]). */
     private const val MIN_SMOOTH = 0.15
+    private const val MODEL_MIN_CONF = 0.35f
+    private const val MODEL_MIN_AREA = 0.06f
+    private const val MODEL_AGREE = 0.04f
     /** Smallest share of paper inside an outline found by colour. */
     private const val MIN_PAPER_FILL = 0.6
     /** A side with at least this much edge support counts as found (see [completeMissingCorner]). */

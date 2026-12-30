@@ -1327,6 +1327,8 @@ private fun Diagnostics(analyzer: DocumentAnalyzer, modifier: Modifier = Modifie
                 err != null -> context.getString(R.string.rs_scanner_detector_error, err)
                 isError -> context.getString(R.string.rs_scanner_no_frames)
                 else -> "$fps fps · ${analyzer.frameSize} · ${analyzer.lastSource}" +
+                    // Countdown state: "auto off" (paused / held), else how far the countdown is.
+                    (if (!analyzer.autoCapture) " · auto off" else " · %d%%".format((analyzer.tracker.debugProgress * 100).toInt())) +
                     (analyzer.lastCaptureMs.takeIf { it > 0 }?.let { " · %.1f s".format(it / 1000f) } ?: "")
             }
         }
