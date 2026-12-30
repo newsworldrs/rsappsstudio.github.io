@@ -580,7 +580,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                     // lines - the outline that follows the paper's border by colour wins.
                     val small = smallRgb(photo, 800)
                     val chosen = try {
-                        DocumentDetector.preferPaper(small, gray, if (noEdges) null else edge, book = mode.splitBook)
+                        DocumentDetector.preferPaper(small, gray, if (noEdges) null else edge)
                     } finally {
                         small.release()
                     }
@@ -609,7 +609,7 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             if (checkRepeat && !imported && frame == null && !mode.extractText && !DocumentDetector.isPlausibleDocument(gray, quad)) {
                 val small = smallRgb(photo, 800)
                 val paperOk = try {
-                    DocumentDetector.detectPaper(small, vFrac = if (mode.splitBook) 0.66 else 0.78)?.let { DocumentDetector.isPaperDocument(it, gray, quad) } ?: false
+                    DocumentDetector.detectPaper(small)?.let { DocumentDetector.isPaperDocument(it, gray, quad) } ?: false
                 } finally { small.release() }
                 if (!paperOk) throw Rejected(str(R.string.rs_scanner_no_document))
             }

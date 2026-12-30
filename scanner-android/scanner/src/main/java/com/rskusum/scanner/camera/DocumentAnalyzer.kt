@@ -124,7 +124,7 @@ class DocumentAnalyzer(
                 // cloth, or next to a book cover as bright as the page, the edge detectors lock onto
                 // the pattern; the paper's own colour outline then wins.
                 if (!textMode && frameCount % 2 == 0L) {
-                    paperRegion = runCatching { DocumentDetector.detectPaper(rgb, 480, vFrac = if (bookMode) 0.66 else 0.78) }.getOrNull()
+                    paperRegion = runCatching { DocumentDetector.detectPaper(rgb, 480) }.getOrNull()
                 }
                 var byPaper = false
                 if (!textMode) paperRegion?.let { r ->
