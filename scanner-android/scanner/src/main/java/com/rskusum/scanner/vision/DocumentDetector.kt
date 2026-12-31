@@ -422,9 +422,8 @@ object DocumentDetector {
     /**
      * Chooses the page outline from the edge search ([edge]) and the learned corner model
      * ([model]). When both agree the edge outline is kept (it sits on the exact edge pixels).
-     * When they disagree the corner model wins: it sees the page as a whole, so it is not fooled
-     * by a bold title line, a table row, the facing page of an open book or a busy table top -
-     * the cases where the edge search stops short or runs too far.
+     * The corner model only wins when the edge outline lies inside its outline (the edge search
+     * stopped short at a bold title line or a table row); it never shrinks the crop.
      */
     fun chooseOutline(gray: Mat, edge: Quad?, model: CornerModel.Result?): Quad? {
         val m = model?.quad?.takeIf {
@@ -435,12 +434,24 @@ object DocumentDetector {
         // A guessed (completed) corner never overrides real edges: only a model that saw all four
         // corners may replace the edge outline.
         if (model.corners < 4) return edge
-        // Agreement is judged on the corners the model really saw (a completed one is a guess).
-        val agree = (0 until 4).filter { it != model.missing }.all { i ->
-            val a = edge.points[i]; val b = m.points[i]
-            hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()) <= MODEL_AGREE
-        }
-        return if (agree) edge else m
+        // The model may only enlarge the outline - never shrink it to a box inside the page (a
+        // framed picture on the page looks like a document to it): it replaces the edge outline
+        // only when that outline lies completely inside the model's and is clearly smaller (the
+        // edge search stopped at a bold title line or table row).
+        return if (shrinksInside(edge, m, 1.08f)) m else edge
+    }
+
+    /**
+     * True when [inner] lies completely inside [outer] (within 4% of the view) and [outer] is at
+     * least [factor] times larger: [inner] is a box on the page (a framed picture, a table), not
+     * the page itself.
+     */
+    fun shrinksInside(inner: Quad, outer: Quad, factor: Float): Boolean {
+        if (outer.area() <= inner.area() * factor) return false
+        val poly = MatOfPoint2f(*outer.points.map { Point(it.x.toDouble(), it.y.toDouble()) }.toTypedArray())
+        return try {
+            inner.points.all { Imgproc.pointPolygonTest(poly, Point(it.x.toDouble(), it.y.toDouble()), true) >= -MODEL_AGREE }
+        } finally { poly.release() }
     }
 
     /** Convex, corner angles a page can show at a slant (45-135 degrees), proportions up to 4.5:1. */

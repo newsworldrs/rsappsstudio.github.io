@@ -570,6 +570,12 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
                         } finally {
                             prob?.release()
                         }
+                    }?.let { b ->
+                        // What you see is what you get: the outline shown on the page at the
+                        // shutter is fine-tuned on the photo, never replaced by a smaller box
+                        // inside it (a framed picture or table on the page has sharper edges
+                        // than a page lying on a patterned cloth).
+                        if (hint != null && DocumentDetector.shrinksInside(b, hint, 1.25f)) DocumentDetector.refine(gray, hint) else b
                     }
                     var noEdges = false
                     val edge = when {
@@ -1438,7 +1444,11 @@ class ScannerViewModel(app: Application) : AndroidViewModel(app) {
             val priors = listOfNotNull(current, page.frame, page.quad).distinct()
             // 1 mm inside the found edges, like the capture's auto crop (cards: their real 54-55 mm).
             val shortMm = if (page.forcedAspect != null && page.forcedAspect in 1.5..1.62) 54.0 else 210.0
-            val edge = DocumentDetector.autoDetect(gray, edgeMap, priors)
+            // Never a smaller box inside the page's crop (a framed picture or table on the page).
+            val edge = DocumentDetector.autoDetect(gray, edgeMap, priors)?.let { e ->
+                val q = page.quad
+                if (q != null && DocumentDetector.shrinksInside(e, q, 1.25f)) DocumentDetector.refine(gray, q) else e
+            }
             val found = if (corners == null) edge else DocumentDetector.chooseOutline(gray, edge, corners)?.let {
                 if (it === edge) it else DocumentDetector.refine(gray, it)
             }
